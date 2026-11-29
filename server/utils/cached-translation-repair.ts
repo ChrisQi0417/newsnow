@@ -1,10 +1,9 @@
 import type { SourceID } from "@shared/types"
+import { CachedTranslationRepairInterval } from "@shared/consts"
 import type { CacheInfo } from "../types"
 import type { TranslationAI } from "./translate"
 import { isChineseOutput, translateNewsItemsForOutput } from "./translate"
 import { readSourceSuccess } from "./source-memory-cache"
-
-export const CachedTranslationRepairInterval = 15 * 60_000
 
 interface TranslationRepairStore {
   get: (key: string) => Promise<CacheInfo | undefined>

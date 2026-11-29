@@ -81,7 +81,7 @@ function ArticleRow({ article, onOpen, rank }: { article: DeskArticle, onOpen: (
   )
 }
 
-function SourcePanel({ ids, states, search, onOpen }: { ids: SourceID[], states: Partial<Record<SourceID, FeedState>>, search: string, onOpen: (article: DeskArticle) => void }) {
+function SourcePanel({ ids, states, search, onOpen, refreshDisabled }: { ids: SourceID[], states: Partial<Record<SourceID, FeedState>>, search: string, onOpen: (article: DeskArticle) => void, refreshDisabled: boolean }) {
   const [expanded, setExpanded] = useState(false)
   const [weatherTab, setWeatherTab] = useState("all")
   const [account, setAccount] = useState("all")
@@ -104,7 +104,7 @@ function SourcePanel({ ids, states, search, onOpen }: { ids: SourceID[], states:
           <span className="source-subtitle">{ids.length > 1 ? sourceCategoryLabel(id) : sources[id].title || sourceKind(id)}</span>
         </div>
         <button type="button" className={`desk-icon-button ${isFocused ? "active" : ""}`} title={isFocused ? "取消关注来源" : "关注来源"} aria-label={`${isFocused ? "取消关注" : "关注"}${sources[id].name}`} aria-pressed={isFocused} onClick={toggleFocus}><DeskIcon name={isFocused ? "i-ph:star-fill" : "i-ph:star"} /></button>
-        <button type="button" className="desk-icon-button" disabled={state?.fetching} title="刷新此来源" aria-label={`刷新${sources[id].name}`} onClick={() => refresh(id)}><DeskIcon name={`i-ph:arrow-clockwise ${state?.fetching ? "spin" : ""}`} /></button>
+        <button type="button" className="desk-icon-button" disabled={refreshDisabled || state?.fetching} title="刷新此来源" aria-label={`刷新${sources[id].name}`} onClick={() => refresh(id)}><DeskIcon name={`i-ph:arrow-clockwise ${state?.fetching ? "spin" : ""}`} /></button>
       </header>
       <div className={`source-status ${state?.error || isStale ? "warning" : ""}`}>
         <span className={`status-dot ${state?.fetching ? "busy" : ""}`} />
@@ -319,6 +319,7 @@ export function Desk({ id }: { id: FixedColumnID }) {
   }, [])
   const ids = currentId === id ? currentSources : metadata[id].sources
   const cache = useDeskCache(ids)
+  const refreshDisabled = cache.fetchStatus === "fetching" || !online
   const onChange = useCallback((sourceId: SourceID, state: FeedState) => setStates(prev => ({ ...prev, [sourceId]: state })), [])
   const visibleIds = ids.filter(sourceId => category === "all" || sourceCategory(sourceId) === category)
   const visibleGroups = groupSourcesByPublisher(visibleIds)
@@ -407,7 +408,7 @@ export function Desk({ id }: { id: FixedColumnID }) {
               <span className="heading-dot">.</span>
             </h1>
           </div>
-          <button type="button" className="desk-button" disabled={fetching.length > 0 || !online || !ids.length} onClick={() => refresh(...ids)}>
+          <button type="button" className="desk-button" disabled={refreshDisabled || fetching.length > 0 || !ids.length} onClick={() => refresh(...ids)}>
             <DeskIcon name={`i-ph:arrow-clockwise ${fetching.length ? "spin" : ""}`} />
             {fetching.length ? `更新中 ${fetching.length}` : "更新全部"}
           </button>
@@ -446,7 +447,7 @@ export function Desk({ id }: { id: FixedColumnID }) {
                 <span>{states[sourceId]?.fetching ? "更新中" : states[sourceId]?.error ? "暂时失败" : states[sourceId]?.data ? <RelativeTime value={states[sourceId]?.data?.updatedTime} /> : "等待加载"}</span>
               </div>
             ))}
-            {failed.length > 0 && <button type="button" className="desk-button" onClick={() => refresh(...failed)}>重试异常来源</button>}
+            {failed.length > 0 && <button type="button" className="desk-button" disabled={refreshDisabled} onClick={() => refresh(...failed)}>重试异常来源</button>}
           </div>
         )}
         <div className="desk-toolbar">
@@ -514,7 +515,7 @@ export function Desk({ id }: { id: FixedColumnID }) {
             )
           : (
               <div className="desk-grid">
-                {visibleGroups.map(group => <SourcePanel key={group.name} ids={group.ids} states={states} search={search} onOpen={openArticle} />)}
+                {visibleGroups.map(group => <SourcePanel key={group.name} ids={group.ids} states={states} search={search} onOpen={openArticle} refreshDisabled={refreshDisabled} />)}
                 {!visibleIds.length && (
                   <div className="desk-empty">
                     <DeskIcon name="i-ph:star" />

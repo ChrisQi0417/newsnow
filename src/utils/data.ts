@@ -1,5 +1,5 @@
 import type { SourceID, SourceResponse } from "@shared/types"
-import { ManualRefreshCooldown, TTL } from "@shared/consts"
+import { CachedTranslationRepairInterval, ManualRefreshCooldown, TTL } from "@shared/consts"
 import { sources } from "@shared/sources"
 
 export const cacheSources = new Map<SourceID, SourceResponse>()
@@ -7,6 +7,7 @@ export const refetchSources = new Set<SourceID>()
 
 const sourceAutoRefreshTimes = new Map<SourceID, number>()
 const manualRefreshTimes = new Map<SourceID, number>()
+const translationRepairTimes = new Map<SourceID, number>()
 const sourceRequestConcurrency = 1
 const sourceRequestMinStartGap = 1500
 const sourceRequestWaiters: Array<() => void> = []
@@ -35,6 +36,20 @@ export function scheduleSourceAutoRefresh(id: SourceID, now = Date.now()) {
   return true
 }
 
+export function shouldRepairCachedTranslation(data: SourceResponse | undefined, now = Date.now()) {
+  if (!data || data.id === "weather" || data.translationComplete !== false) return false
+  const updated = new Date(data.updatedTime).getTime()
+  return now - updated >= CachedTranslationRepairInterval
+    && (!sourceNeedsRefresh(data.id, data.updatedTime, now) || (data.nextRetryAt ?? 0) > now)
+}
+
+export function scheduleSourceTranslationRepair(id: SourceID, now = Date.now()) {
+  const previous = translationRepairTimes.get(id)
+  if (previous !== undefined && now - previous < CachedTranslationRepairInterval) return false
+  translationRepairTimes.set(id, now)
+  return true
+}
+
 export function requestSourceRefresh(id: SourceID, now = Date.now()) {
   if ((cacheSources.get(id)?.nextRetryAt ?? 0) > now) return false
   if (refetchSources.has(id)) return false
@@ -58,6 +73,7 @@ export function failSourceRefresh(id: SourceID) {
 export function resetSourceRefreshState() {
   sourceAutoRefreshTimes.clear()
   manualRefreshTimes.clear()
+  translationRepairTimes.clear()
   refetchSources.clear()
   nextSourceRequestAt = 0
 }

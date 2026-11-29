@@ -1,9 +1,27 @@
 import { beforeEach, describe, expect, it } from "vitest"
-import { cacheSources, completeSourceRefresh, failSourceRefresh, refetchSources, requestSourceRefresh, resetSourceRefreshState, scheduleSourceAutoRefresh, sourceNeedsRefresh, sourceRefreshInterval, withSourceRequestLimit } from "../src/utils/data"
+import { cacheSources, completeSourceRefresh, failSourceRefresh, refetchSources, requestSourceRefresh, resetSourceRefreshState, scheduleSourceAutoRefresh, scheduleSourceTranslationRepair, shouldRepairCachedTranslation, sourceNeedsRefresh, sourceRefreshInterval, withSourceRequestLimit } from "../src/utils/data"
 
 beforeEach(() => {
   cacheSources.clear()
   resetSourceRefreshState()
+})
+
+it("repairs only eligible incomplete caches without changing the media schedule", () => {
+  const id = "reuters" as const
+  const since = 15 * 60_000
+  const updatedTime = 1000
+  const incomplete = { id, status: "cache" as const, items: [], updatedTime, translationComplete: false }
+  const expired = updatedTime + sourceRefreshInterval(id)
+  expect(shouldRepairCachedTranslation(incomplete, updatedTime + since - 1)).toBe(false)
+  expect(shouldRepairCachedTranslation(incomplete, updatedTime + since)).toBe(true)
+  expect(shouldRepairCachedTranslation({ ...incomplete, translationComplete: true }, updatedTime + since)).toBe(false)
+  expect(shouldRepairCachedTranslation(incomplete, expired)).toBe(false)
+  expect(shouldRepairCachedTranslation({ ...incomplete, nextRetryAt: expired + since }, expired)).toBe(true)
+  expect(scheduleSourceTranslationRepair(id, expired)).toBe(true)
+  expect(scheduleSourceTranslationRepair(id, expired + since - 1)).toBe(false)
+  expect(scheduleSourceAutoRefresh(id, expired)).toBe(true)
+  expect(refetchSources.has(id)).toBe(false)
+  expect(scheduleSourceTranslationRepair(id, expired + since)).toBe(true)
 })
 
 describe("automatic source refresh", () => {

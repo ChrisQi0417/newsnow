@@ -137,6 +137,20 @@ export default defineEventHandler(async (event): Promise<SourceResponse> => {
     const recent = requestScoped ? undefined : readSourceSuccess(id, now)
     if (recent && (!cache || recent.updated > cache.updated)) cache = recent
     const retry = requestScoped ? undefined : await getSourceRetry(sourceRetryKey(id), cacheTable)
+    // Translation recovery must never trigger collection, even for an expired
+    // cache or a request that also includes the manual-refresh parameter.
+    if (query.repair === "translation") {
+      cache = await repairCacheForOutput(cache, event, cacheTable)
+      if (retry && now < retry.nextRetryAt) return deferSourceRefresh(event, id, retry, cache)
+      if (!cache?.items.length) throw createError({ statusCode: 503, message: "暂无可补译的缓存，请稍后刷新来源" })
+      return {
+        status: "cache",
+        id,
+        updatedTime: cache.updated,
+        ...cachedItems(cache.items),
+        ...accountStatusFields(cache.accountStatus),
+      }
+    }
     // Even explicit manual refreshes respect an upstream failure's cooldown.
     if (retry && now < retry.nextRetryAt) {
       cache = await repairCacheForOutput(cache, event, cacheTable)

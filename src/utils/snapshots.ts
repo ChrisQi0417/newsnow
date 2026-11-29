@@ -9,7 +9,13 @@ export function parseSourceSnapshot(raw: string | null, id: SourceID, now = Date
     const items = entry.items.filter((item: any) => item && typeof item.title === "string"
       && typeof item.url === "string" && /^https?:\/\//.test(item.url)
       && ["string", "number"].includes(typeof item.id)).slice(0, 30)
-    return { id, status: "cache", updatedTime: updated, items }
+    return {
+      id,
+      status: "cache",
+      updatedTime: updated,
+      items,
+      ...(typeof entry.translationComplete === "boolean" ? { translationComplete: entry.translationComplete } : {}),
+    }
   } catch {
     return undefined
   }

@@ -96,15 +96,39 @@ describe("workers AI translation", () => {
     expect(run).toHaveBeenCalledTimes(2)
   })
 
-  it("returns on timeout without starting more inferences", async () => {
+  it("stops the timed out batch run while allowing later sources to translate", async () => {
     vi.useFakeTimers()
     const { translateTextsToChinese } = await import("../server/utils/translate")
-    const run = vi.fn(() => new Promise(() => {}))
+    const run = vi.fn<NonNullable<Parameters<typeof translateTextsToChinese>[2]>["run"]>(() => new Promise(() => {}))
     const texts = Array.from({ length: 30 }, (_, index) => `Slow story ${index}`)
     const result = translateTextsToChinese(texts, "timeout", { run })
     await vi.advanceTimersByTimeAsync(14_001)
     expect(await result).toEqual(texts)
     expect(run).toHaveBeenCalledTimes(2)
+    run.mockResolvedValue({ response: { 0: "其他来源的新闻" } })
+    expect(await translateTextsToChinese(["A different source headline"], "other", { run })).toEqual(["其他来源的新闻"])
+    expect(run).toHaveBeenCalledTimes(3)
+  })
+
+  it("repairs malformed JSON once without blocking other sources", async () => {
+    const { translateTextsToChinese } = await import("../server/utils/translate")
+    const run = vi.fn()
+      .mockResolvedValueOnce({ response: "{truncated" })
+      .mockResolvedValueOnce({ response: { 0: "第一次修复" } })
+      .mockResolvedValueOnce({ response: { 0: "其他来源" } })
+    expect(await translateTextsToChinese(["Recover truncated JSON"], "first", { run })).toEqual(["第一次修复"])
+    expect(await translateTextsToChinese(["Different source title"], "second", { run })).toEqual(["其他来源"])
+    expect(run).toHaveBeenCalledTimes(3)
+  })
+
+  it("labels X link-only posts in Chinese without inference", async () => {
+    const { isChineseOutput, translateNewsItemsForOutput } = await import("../server/utils/translate")
+    const run = vi.fn()
+    const item = { id: "1", title: "pic.twitter.com/media", url: "https://x.com/thsottiaux/status/1" }
+    const result = await translateNewsItemsForOutput([item], "twitter", { run })
+    expect(result).toEqual([{ ...item, title: "链接内容：pic.twitter.com/media" }])
+    expect(isChineseOutput(result)).toBe(true)
+    expect(run).not.toHaveBeenCalled()
   })
 
   it("uses exact keys rather than JSON property order and repairs only missing values", async () => {

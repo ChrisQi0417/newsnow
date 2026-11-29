@@ -1,6 +1,7 @@
 import type { SourceID, SourceResponse } from "@shared/types"
+import { CachedTranslationRepairInterval } from "@shared/consts"
 import { useQuery } from "@tanstack/react-query"
-import { cacheSources, completeSourceRefresh, failSourceRefresh, refetchSources, scheduleSourceAutoRefresh, sourceNeedsRefresh, sourceRefreshInterval, withSourceRequestLimit } from "~/utils/data"
+import { cacheSources, completeSourceRefresh, failSourceRefresh, refetchSources, scheduleSourceAutoRefresh, scheduleSourceTranslationRepair, shouldRepairCachedTranslation, sourceNeedsRefresh, sourceRefreshInterval, withSourceRequestLimit } from "~/utils/data"
 import { myFetch, safeParseString } from "~/utils"
 import { readSourceSnapshot, saveSourceSnapshot } from "~/utils/snapshots"
 import { isSourceResponse } from "~/utils/source-response"
@@ -36,18 +37,25 @@ export function useSourceFeed(id: SourceID) {
     queryFn: async ({ signal }) => {
       const latest = refetchSources.has(id)
       const localCache = cacheSources.get(id)
-      if (!latest && localCache && !sourceNeedsRefresh(id, localCache.updatedTime)) return localCache
+      const repair = !latest && shouldRepairCachedTranslation(localCache)
+      if (!latest && !repair && localCache && !sourceNeedsRefresh(id, localCache.updatedTime)) return localCache
       const headers: Record<string, string> = {}
       const jwt = safeParseString(localStorage.getItem("jwt"))
       if (latest && jwt) headers.Authorization = `Bearer ${jwt}`
       const data = await withSourceRequestLimit(() => {
         signal.throwIfAborted()
-        return myFetch<SourceResponse>(`/s?id=${id}${latest ? "&latest" : ""}`, { headers, signal })
+        const mode = latest ? "&latest" : repair ? "&repair=translation" : ""
+        return myFetch<SourceResponse>(`/s?id=${id}${mode}`, { headers, signal })
       }).catch((error) => {
         if (signal.aborted && latest) failSourceRefresh(id)
+        if (repair && localCache && !signal.aborted) return localCache
         throw error
       })
-      if (!isSourceResponse(data, id)) throw new Error("Invalid news source response")
+      if (!isSourceResponse(data, id)) {
+        if (repair && localCache) return localCache
+        throw new Error("Invalid news source response")
+      }
+      if (repair && localCache && new Date(data.updatedTime).getTime() < new Date(localCache.updatedTime).getTime()) return localCache
       if (latest) completeSourceRefresh(id)
       cacheSources.set(id, data)
       saveSourceSnapshot(data)
@@ -66,8 +74,19 @@ export function useSourceFeed(id: SourceID) {
   })
   const { data, isFetching, isError, refetch } = query
   const refreshLatest = useCallback((recoverMissing = false) => {
-    if (document.visibilityState !== "visible" || !navigator.onLine || isFetching || (!data && !recoverMissing) || !sourceNeedsRefresh(id, data?.updatedTime)) return
-    if (scheduleSourceAutoRefresh(id)) void refetch()
+    if (document.visibilityState !== "visible" || !navigator.onLine || isFetching) return
+    // A manual click can be queued before this loader mounts during hydration.
+    // Consume that intent even when the restored content is still fresh.
+    if (refetchSources.has(id)) {
+      void refetch()
+      return
+    }
+    if (!data && !recoverMissing) return
+    if (sourceNeedsRefresh(id, data?.updatedTime) && scheduleSourceAutoRefresh(id)) {
+      void refetch()
+    } else if (shouldRepairCachedTranslation(data) && scheduleSourceTranslationRepair(id)) {
+      void refetch()
+    }
   }, [id, data, isFetching, refetch])
 
   useEffect(() => {
@@ -81,7 +100,8 @@ export function useSourceFeed(id: SourceID) {
   useEffect(() => {
     const onVisible = () => refreshLatest()
     const onRecovery = () => refreshLatest(true)
-    const interval = window.setInterval(onRecovery, sourceRefreshInterval(id))
+    const cadence = sourceRefreshInterval(id)
+    const interval = window.setInterval(onRecovery, data?.translationComplete === false ? Math.min(cadence, CachedTranslationRepairInterval) : cadence)
     document.addEventListener("visibilitychange", onVisible)
     window.addEventListener("pageshow", onVisible)
     window.addEventListener("online", onRecovery)
@@ -91,6 +111,6 @@ export function useSourceFeed(id: SourceID) {
       window.removeEventListener("pageshow", onVisible)
       window.removeEventListener("online", onRecovery)
     }
-  }, [id, refreshLatest])
+  }, [id, data?.translationComplete, refreshLatest])
   return query
 }

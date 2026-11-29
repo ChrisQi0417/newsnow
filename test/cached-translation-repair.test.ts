@@ -4,6 +4,7 @@ import type { CacheInfo } from "../server/types"
 import { sources } from "../shared/sources"
 
 const mocks = vi.hoisted(() => ({
+  query: { id: "reuters" } as Record<string, string>,
   get: vi.fn(),
   set: vi.fn(),
   getter: vi.fn(),
@@ -27,7 +28,7 @@ vi.mock("../server/getters", () => ({
 vi.mock("../server/database/cache", () => ({ getCacheTable: async () => mocks }))
 vi.mock("h3", async importOriginal => ({
   ...await importOriginal<typeof import("h3")>(),
-  getQuery: () => ({ id: "reuters" }),
+  getQuery: () => mocks.query,
   readBody: async () => ({ sources: ["reuters"] }),
   setHeader: mocks.setHeader,
 }))
@@ -44,6 +45,7 @@ beforeEach(async () => {
   vi.resetModules()
   vi.resetAllMocks()
   vi.spyOn(Date, "now").mockReturnValue(now)
+  mocks.query = { id: "reuters" }
   records.clear()
   cache = {
     id: "reuters",
@@ -198,6 +200,38 @@ describe("cached Chinese translation repair", () => {
 })
 
 describe("cached repair API integration", () => {
+  it("explicitly repairs an expired cache without collecting even when latest is also requested", async () => {
+    cache.updated = now - sources.reuters.interval - 1
+    mocks.query = { id: "reuters", repair: "translation", latest: "true" }
+    const handler = (await import("../server/api/s/index")).default
+    expect(await handler(event)).toMatchObject({ status: "cache", updatedTime: cache.updated, accountStatus: cache.accountStatus, partial: true, translationComplete: true })
+    expect(mocks.getter).not.toHaveBeenCalled()
+    expect(mocks.clearRetry).not.toHaveBeenCalled()
+    expect(mocks.setRetry).not.toHaveBeenCalled()
+    expect(records.get("reuters")).toEqual(cache)
+  })
+
+  it("returns 503 for explicit repair without cached content and never collects", async () => {
+    records.clear()
+    mocks.query = { id: "reuters", repair: "translation", latest: "true" }
+    const handler = (await import("../server/api/s/index")).default
+    await expect(handler(event)).rejects.toMatchObject({ statusCode: 503, message: "暂无可补译的缓存，请稍后刷新来源" })
+    expect(mocks.getter).not.toHaveBeenCalled()
+    expect(mocks.translate).not.toHaveBeenCalled()
+    expect(mocks.setRetry).not.toHaveBeenCalled()
+  })
+
+  it("keeps active media backoff on an explicit translation-only response", async () => {
+    const retry = { failures: 1, lastAttemptAt: now - 1000, nextRetryAt: now + 899_000, issues: ["source:http-429"] }
+    mocks.getRetry.mockResolvedValue(retry)
+    mocks.query = { id: "reuters", repair: "translation" }
+    const handler = (await import("../server/api/s/index")).default
+    expect(await handler(event)).toMatchObject({ status: "cache", refreshError: true, nextRetryAt: retry.nextRetryAt, sourceIssues: retry.issues, updatedTime: cache.updated, translationComplete: true })
+    expect(mocks.getter).not.toHaveBeenCalled()
+    expect(mocks.clearRetry).not.toHaveBeenCalled()
+    expect(mocks.setHeader).toHaveBeenCalledWith(event, "Retry-After", 899)
+  })
+
   it("repairs a normal cache hit without calling the media getter", async () => {
     const handler = (await import("../server/api/s/index")).default
     const response = await handler(event)

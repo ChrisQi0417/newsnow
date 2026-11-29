@@ -364,7 +364,14 @@ async function translateWithWorkersAI(texts: string[], ai: TranslationAI, budget
       }),
     ]) as { response?: unknown, choices?: { message?: { content?: unknown } }[] }
     const content = data?.choices?.[0]?.message?.content ?? data?.response
-    const parsed = typeof content === "string" ? JSON.parse(content) : content
+    let parsed: any = content
+    if (typeof content === "string") {
+      try {
+        parsed = JSON.parse(content)
+      } catch {
+        parsed = undefined
+      }
+    }
     const expectedKeys = new Set(texts.map((_, index) => String(index)))
     const validKeys = parsed && typeof parsed === "object" && !Array.isArray(parsed)
       && Object.keys(parsed).every(key => expectedKeys.has(key))
@@ -385,11 +392,12 @@ async function translateWithWorkersAI(texts: string[], ai: TranslationAI, budget
     // A binding call cannot be cancelled here. Stop this run on the first
     // failure rather than accumulating timed-out inference requests.
     budget.deadline = 0
-    blockedTranslationProviders.set(workersAiModel, Date.now() + translationProviderCooldownMs)
     const message = error instanceof Error ? error.message : ""
     const reason = /410|5028|deprecated|retired/i.test(message)
       ? "model-retired"
-      : /quota|limit|429/i.test(message) ? "quota" : /timeout/i.test(message) ? "timeout" : "unavailable"
+      : /quota|limit|429/i.test(message) ? "quota" : /timeout|timed out/i.test(message) ? "timeout" : "unavailable"
+    // A slow batch is not a provider rejection. Keep the other sources eligible.
+    if (reason !== "timeout") blockedTranslationProviders.set(workersAiModel, Date.now() + translationProviderCooldownMs)
     budget.issues.add(`workers-ai:${reason}`)
   } finally {
     clearTimeout(timer)
@@ -484,10 +492,13 @@ export async function translateNewsItemsToChinese(items: NewsItem[], persistentC
 async function translateOutputItems(items: NewsItem[], namespace?: string, ai?: TranslationAI): Promise<NewsItem[]> {
   const titles = items.slice(0, 30).map(item => normalizeTitle(String(item.title ?? "")))
   const prefixes = titles.map(title => namespace === "source:github" ? title.match(/^[\w.-]+\/[\w.-]+(?:：|$)/)?.[0] ?? "" : "")
-  const texts = titles.map((title, index) => title.slice(prefixes[index].length))
+  const linkOnly = titles.map(title => (namespace === "source:twitter" || namespace === "twitter")
+    && /^(?:https?:\/\/\S+|(?:pic\.twitter\.com|t\.co)\/\S+)$/i.test(title))
+  const texts = titles.map((title, index) => linkOnly[index] ? "" : title.slice(prefixes[index].length))
   const translated = await translateTextsToChinese(texts, namespace, ai)
 
   return items.map((item, index) => {
+    if (linkOnly[index]) return { ...item, title: `链接内容：${titles[index]}` }
     const originalTitle = normalizeTitle(String(item.title ?? ""))
     if (index >= texts.length || translated[index] === texts[index]) return item
     const translatedTitle = prefixes[index] + translated[index]
