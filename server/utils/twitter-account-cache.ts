@@ -75,7 +75,14 @@ function mergeAccountItems(fresh: NewsItem[], previous: NewsItem[]) {
   }).sort((a, b) => Number(b.pubDate ?? 0) - Number(a.pubDate ?? 0)).slice(0, 15)
 }
 
-export async function loadXAccount(handle: CachedXHandle, store: XAccountStore | undefined, fetchPosts: () => Promise<XAccountFetchResult>, force = false, loadLegacyContent?: () => Promise<AccountContent | undefined>): Promise<AccountResult> {
+export async function loadXAccount(
+  handle: CachedXHandle,
+  store: XAccountStore | undefined,
+  fetchPosts: () => Promise<XAccountFetchResult>,
+  force = false,
+  loadLegacyContent?: () => Promise<AccountContent | undefined>,
+  minimumInterval = interval,
+): Promise<AccountResult> {
   const inFlight = pending.get(handle)
   if (inFlight) return inFlight
   const task = load()
@@ -123,7 +130,7 @@ export async function loadXAccount(handle: CachedXHandle, store: XAccountStore |
     if (content && retry && content.updated > retry.lastAttemptAt) retry = undefined
     state.retry = retry
     if (retry && now < retry.nextRetryAt) return result(retry)
-    if (!retry && content && now - content.updated < (force ? ManualRefreshCooldown : interval)) return result()
+    if (!retry && content && now - content.updated < (force ? ManualRefreshCooldown : minimumInterval)) return result()
 
     try {
       const fetched = await fetchPosts()

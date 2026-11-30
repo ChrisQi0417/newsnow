@@ -25,6 +25,77 @@ const indexQueries: Record<string, string> = {
   "https://apnews.com/ap-fact-check": "\"fact check\" when:30d",
 }
 
+// Conservative topic selection from AP's own posts, not AP's editorial section order.
+const internationalPlace = new RegExp(`\\b(?:${[
+  "Afghanistan|Afghan|Algeria|Algerian|Argentina|Argentinian|Australia|Australian|Austria|Austrian|Bangladesh|Bangladeshi|Belgium|Belgian|Brazil|Brazilian|Britain|British",
+  "Canada|Canadian|Chile|Chilean|China|Chinese|Colombia|Colombian|Congo|Cuban?|Denmark|Danish|Ecuador|Ecuadorian|Egypt|Egyptian|Ethiopia|Ethiopian|Finland|Finnish",
+  "France|French|Germany|German|Ghana|Ghanaian|Greece|Greek|Haiti|Haitian|India|Indian|Indonesia|Indonesian|Iran|Iranian|Iraq|Iraqi|Ireland|Irish|Israel|Israeli|Italy|Italian",
+  "Japan|Japanese|Jordanian|Kenya|Kenyan|Korea|Korean|Lebanon|Lebanese|Libya|Libyan|Malaysia|Malaysian|Mexico|Mexican|Morocco|Moroccan|Myanmar|Nepal|Nepalese|Netherlands|Dutch",
+  "New Zealand|Nigeria|Nigerian|Norway|Norwegian|Pakistan|Pakistani|Palestin\\w*|Peru|Peruvian|Philippines?|Poland|Polish|Portugal|Portuguese|Qatar|Qatari",
+  "Romania|Romanian|Russia|Russian|Saudi Arabia|Saudi|Senegal|Senegalese|Serbia|Serbian|Somalia|Somali|South Africa|South African|Spain|Spanish|Sri Lanka|Sudan|Sudanese",
+  "Sweden|Swedish|Switzerland|Swiss|Syria|Syrian|Taiwan|Taiwanese|Thailand|Thai|Tunisia|Tunisian|Turkey|Turkish|Ukraine|Ukrainian|Venezuela|Venezuelan|Vietnam|Vietnamese|Yemen|Yemeni|Zimbabwe|Zimbabwean",
+  "Africa|Europe|Asia|Middle East|Latin America|Caribbean|Gaza|West Bank|United Nations|NATO|European Union|International Criminal Court|International Court of Justice",
+].join("|")})\\b`, "i")
+const internationalEvent = new RegExp(`\\b(?:${[
+  "president|prime minister|government|parliament|elections?|voters?|votes?|voting|ballots?|legislation|coalition|coup|treason|diplomac\\w*|diplomats?|foreign minister|summit|treaty|sanctions?|ceasefire|peace talks",
+  "military|war|missiles?|drones?|airstrikes?|attacks?|bomb\\w*|gunmen|ambush\\w*|kill(?:s|ed|ing)?|earthquake|tsunami|flood\\w*|typhoon|hurricane|landslide|wildfire|crash(?:es|ed)?|collision",
+  "rescu\\w*|police|arrest\\w*|criminal|shooting|prosecutors?|refugees?|migrants?|evacuat\\w*|outbreak|epidemic|cholera|ebola",
+].join("|")})\\b`, "i")
+const nonWorldTopic = new RegExp(`\\b(?:${[
+  "NFL|NBA|MLB|NHL|NCAA|CFP|FIFA|UEFA|Olympic\\w*|World Cup|Formula One|Formula 1|F1|Grand Prix|Ferrari|football|soccer|basketball|baseball|hockey|tennis|golf|cricket|rugby|quarterback|touchdowns?|playoffs?|postgame|league|championships?|champions?",
+  "actor|actress|singer|musician|album|concert|movie|film|Hollywood|Grammy|Oscars?|box office|celebrity|entertainment|fashion",
+  "stocks?|shares?|earnings|quarterly|Wall Street|stock market|interest rates?|inflation|profits?|revenue|cryptocurrency|bitcoin|artificial intelligence",
+].join("|")})\\b`, "i")
+
+interface APBlueskyEntry {
+  post?: {
+    record?: {
+      text?: unknown
+      embed?: {
+        $type?: unknown
+        external?: { uri?: unknown, title?: unknown, description?: unknown }
+      }
+    }
+  }
+}
+
+export function parseAPWorldBluesky(data: unknown, now = Date.now()): NewsItem[] {
+  const feed = (data as { feed?: APBlueskyEntry[] } | null)?.feed
+  if (!Array.isArray(feed)) return []
+  const seen = new Set<string>()
+  const items = feed.flatMap((entry): NewsItem[] => {
+    const item = parseOfficialBluesky({ feed: [entry] }, apPublisher, now)[0]
+    if (!item || seen.has(String(item.id))) return []
+    const record = entry.post?.record
+    const card = record?.embed?.$type === "app.bsky.embed.external" ? record.embed.external : undefined
+    const title = typeof card?.title === "string" ? card.title.replace(/\s+/g, " ").trim() : ""
+    if (!title || title.length > 350 || typeof card?.uri !== "string") return []
+    let link: URL
+    try {
+      link = new URL(card.uri)
+    } catch {
+      return []
+    }
+    if (link.protocol !== "https:" || link.port || link.username || link.password || !["apnews.com", "bit.ly"].includes(link.hostname)) return []
+    const text = `${title} ${item.title} ${typeof card.description === "string" ? card.description : ""}`
+    if (nonWorldTopic.test(text)) return []
+    const worldSection = link.hostname === "apnews.com" && /^\/(?:hub\/)?world-news\/?$/.test(link.pathname)
+    if (!worldSection && !(internationalPlace.test(text) && internationalEvent.test(text))) return []
+    seen.add(String(item.id))
+    return [{ ...item, title, extra: {
+      info: "美联社官方 · 国际筛选",
+      hover: "来源：美联社官方 Bluesky 账号 apnews.com；依据原帖标题与摘要筛选国际议题，非官网国际栏目排序；发布时间为原帖时间。",
+    } }]
+  }).sort((a, b) => Number(b.pubDate) - Number(a.pubDate))
+  const titles = new Set<string>()
+  return items.filter((item) => {
+    const title = item.title.normalize("NFKC").toLowerCase()
+    if (titles.has(title)) return false
+    titles.add(title)
+    return true
+  }).slice(0, 30)
+}
+
 export function parseAPNewsIndex(raw: string): NewsItem[] {
   const document = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: "" }).parse(raw)
   const entries = document?.rss?.channel?.item
@@ -163,20 +234,29 @@ export function parseAPNewsPage(html: string, url: string) {
 function defineAPNewsSource(url: string) {
   return defineSource(async () => {
     const issues: string[] = []
-    if (url === routes["apnews-top"]) {
+    const isWorld = url === routes["apnews-world"]
+    if (url === routes["apnews-top"] || isWorld) {
       try {
         const data = await myFetch<unknown>(officialBlueskyFeedUrl(apPublisher.handle), { retry: 0, timeout: 4500 })
-        const items = parseOfficialBluesky(data, apPublisher)
+        const items = isWorld ? parseAPWorldBluesky(data) : parseOfficialBluesky(data, apPublisher)
         if (items.length) return translateNewsItemsToChinese(items, `apnews:${url}`)
-        issues.push(sourceFailure("ap-public"))
+        issues.push(sourceFailure(isWorld ? "ap-world-public" : "ap-public"))
       } catch (error) {
-        issues.push(sourceFailure("ap-public", error))
+        issues.push(sourceFailure(isWorld ? "ap-world-public" : "ap-public", error))
       }
     }
-    const [pageResult, sitemapResult] = await Promise.allSettled([
-      myFetch<string, "text">(url, { responseType: "text", timeout: 8000, retry: 0 }),
-      myFetch<string, "text">(newsSitemapUrl, { responseType: "text", timeout: 8000, retry: 0 }),
-    ])
+    let pageResult: PromiseSettledResult<string>
+    let sitemapResult: PromiseSettledResult<string> | undefined
+    if (isWorld) {
+      [pageResult] = await Promise.allSettled([
+        myFetch<string, "text">(url, { responseType: "text", timeout: 8000, retry: 0 }),
+      ])
+    } else {
+      [pageResult, sitemapResult] = await Promise.allSettled([
+        myFetch<string, "text">(url, { responseType: "text", timeout: 8000, retry: 0 }),
+        myFetch<string, "text">(newsSitemapUrl, { responseType: "text", timeout: 8000, retry: 0 }),
+      ])
+    }
     let pageItems: NewsItem[] = []
     let sitemapItems: NewsItem[] = []
     try {
@@ -186,12 +266,19 @@ function defineAPNewsSource(url: string) {
     } catch (error) {
       issues.push(sourceFailure("ap-page", error))
     }
-    try {
-      if (sitemapResult.status === "rejected") throw sitemapResult.reason
-      sitemapItems = parseAPNewsSitemap(sitemapResult.value)
-      if (!sitemapItems.length) issues.push(sourceFailure("ap-sitemap"))
-    } catch (error) {
-      issues.push(sourceFailure("ap-sitemap", error))
+    if (isWorld && pageItems.some(item => !item.pubDate)) {
+      [sitemapResult] = await Promise.allSettled([
+        myFetch<string, "text">(newsSitemapUrl, { responseType: "text", timeout: 8000, retry: 0 }),
+      ])
+    }
+    if (sitemapResult) {
+      try {
+        if (sitemapResult.status === "rejected") throw sitemapResult.reason
+        sitemapItems = parseAPNewsSitemap(sitemapResult.value)
+        if (!sitemapItems.length) issues.push(sourceFailure("ap-sitemap"))
+      } catch (error) {
+        issues.push(sourceFailure("ap-sitemap", error))
+      }
     }
     const metadata = new Map(sitemapItems.map(item => [item.url, item]))
     // A general sitemap must not replace a specific editorial section.

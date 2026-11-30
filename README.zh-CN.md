@@ -52,6 +52,8 @@
 4. 获取 Client ID 和 Client Secret
 
 ### 环境变量配置
+
+可选的 OpenAI X 时间线读取需要已获授权的 X 开发者 App。在服务端设置 `NEWSNOW_X_BEARER_TOKEN` 为 App 的 Bearer Token，并设置 `NEWSNOW_X_OPENAI_USER_ID` 为通过 [X 用户查询](https://docs.x.com/x-api/users/get-user-by-username) 获取的 `OpenAI` 数字 ID。Cloudflare Pages 的 Token 应保存在加密变量中。新接口仅在两个值都配置后启用。成功读取后每个缓存至少间隔 6 小时，每次最多 5 条，手动刷新也遵守此间隔。[X API 按量计费说明](https://docs.x.com/x-api/getting-started/pricing)
 参考 `example.env.server` 文件，本地运行时重命名为 `.env.server` 并填写以下配置：
 
 ```env

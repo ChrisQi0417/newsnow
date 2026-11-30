@@ -1,3 +1,4 @@
+import process from "node:process"
 import { load } from "cheerio"
 import type { NewsItem } from "@shared/types"
 import { translateNewsItemsToChinese } from "../utils/translate"
@@ -64,6 +65,18 @@ interface XOEmbedResponse {
   provider_name?: string
 }
 
+interface XTimeline {
+  data?: {
+    id?: string
+    author_id?: string
+    created_at?: string
+    text?: string
+    note_post?: { text?: string }
+    note_tweet?: { text?: string }
+  }[]
+  includes?: { users?: { id?: string, username?: string }[] }
+}
+
 export const fixedXAccounts: readonly XAccount[] = [
   {
     displayName: "Tibo",
@@ -82,6 +95,7 @@ const browserHeaders = {
   "Accept-Language": "en-US,en;q=0.9",
   "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/138.0.0.0 Safari/537.36",
 }
+const authorizedOpenAIInterval = 6 * 60 * 60_000
 
 function normalizeText(value: string) {
   const entities: Record<string, string> = {
@@ -310,6 +324,40 @@ async function fetchEmbeddedAccountPosts(account: XAccount) {
   return parseXEmbeddedProfile(html, account)
 }
 
+async function fetchOpenAIWithXApi(account: XAccount, token: string, userId: string): Promise<XAccountFetchResult> {
+  const stage = "x-openai-api"
+  try {
+    const url = new URL(`https://api.x.com/2/users/${userId}/tweets`)
+    url.searchParams.set("max_results", "5")
+    url.searchParams.set("exclude", "replies,retweets")
+    url.searchParams.set("post.fields", "created_at,note_post")
+    url.searchParams.set("expansions", "author_id")
+    const response = await myFetch<XTimeline>(url.href, {
+      headers: { Authorization: `Bearer ${token}` },
+      redirect: "error",
+      timeout: 5000,
+      retry: 0,
+    })
+    const users = response?.includes?.users
+    if (!Array.isArray(users) || !users.some(user => user?.id === userId && sameHandle(user.username, account))) {
+      throw new SourceUnavailableError([sourceFailure(stage)])
+    }
+    const now = Date.now()
+    const items = (Array.isArray(response.data) ? response.data.slice(0, 5) : []).flatMap((entry) => {
+      const text = entry?.note_post?.text ?? entry?.note_tweet?.text ?? entry?.text
+      const title = typeof text === "string" ? normalizeText(text) : ""
+      const date = entry?.created_at ? toTimestamp(entry.created_at) : undefined
+      if (entry?.author_id !== userId || !/^\d{1,19}$/.test(entry.id ?? "") || !title || date === undefined || date > now + 300_000) return []
+      return [createXPost(account, title, `https://x.com/${account.handle}/status/${entry.id}`, date)]
+    })
+    if (!items.length) throw new SourceUnavailableError([sourceFailure(stage)])
+    return { items: curateFixedXPosts(items, 5) }
+  } catch (error) {
+    // Report only a safe status code. An upstream error can contain credentials.
+    throw error instanceof SourceUnavailableError ? error : new SourceUnavailableError([sourceFailure(stage, error)])
+  }
+}
+
 async function fetchAccountPosts(account: XAccount): Promise<XAccountFetchResult> {
   const stage = `x-${account.handle.toLowerCase()}`
   const issues: string[] = []
@@ -353,15 +401,22 @@ async function fetchAccountPosts(account: XAccount): Promise<XAccountFetchResult
 
 export default defineSource(async (event) => {
   const store = await getCacheTable()
+  const env = event?.context?.cloudflare?.env
+  const token = String(env?.NEWSNOW_X_BEARER_TOKEN ?? process.env.NEWSNOW_X_BEARER_TOKEN ?? "").trim()
+  const userId = String(env?.NEWSNOW_X_OPENAI_USER_ID ?? process.env.NEWSNOW_X_OPENAI_USER_ID ?? "").trim()
   let legacyCache: Promise<Awaited<ReturnType<NonNullable<typeof store>["get"]>>> | undefined
   const loadLegacyContent = () => legacyCache ??= store?.get("twitter").catch(() => undefined) ?? Promise.resolve(undefined)
   const results: Awaited<ReturnType<typeof loadXAccount>>[] = []
   for (const account of fixedXAccounts) {
-    results.push(await loadXAccount(account.handle, store, () => fetchAccountPosts(account), event?.context?.newsnowManualRefresh === true, async () => {
+    const usesAuthorizedApi = account.handle === "OpenAI" && token.length > 0 && /^\d{1,19}$/.test(userId)
+    const fetchPosts = () => usesAuthorizedApi ? fetchOpenAIWithXApi(account, token, userId) : fetchAccountPosts(account)
+    // Manual refreshes cannot shorten the interval for paid reads.
+    const force = !usesAuthorizedApi && event?.context?.newsnowManualRefresh === true
+    results.push(await loadXAccount(account.handle, store, fetchPosts, force, async () => {
       const legacy = await loadLegacyContent()
       const accountTime = legacy?.accountStatus?.find(status => status.handle === account.handle)?.updatedTime
       return legacy ? { items: legacy.items, updated: accountTime ?? legacy.updated } : undefined
-    }))
+    }, usesAuthorizedApi ? authorizedOpenAIInterval : undefined))
   }
 
   if (event?.context) event.context.newsnowAccountStatus = results.map(result => result.status)

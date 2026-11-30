@@ -110,6 +110,55 @@ describe("x source request budget", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
+  it("uses a single authenticated timeline read for the configured OpenAI account", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-11-30T12:00:00Z"))
+    const env = { NEWSNOW_X_BEARER_TOKEN: "test-credential", NEWSNOW_X_OPENAI_USER_ID: "123" }
+    fetchMock.mockImplementation(async (url: string, options: { headers: Record<string, string>, redirect: string, retry: number }) => {
+      const target = new URL(url)
+      if (target.hostname === "codex-reset.com") return tiboFeed()
+      if (target.hostname === "publish.x.com") return oEmbed(url)
+      expect(target.origin).toBe("https://api.x.com")
+      expect(target.pathname).toBe("/2/users/123/tweets")
+      expect(target.searchParams.get("max_results")).toBe("5")
+      expect(target.searchParams.get("exclude")).toBe("replies,retweets")
+      expect(options).toMatchObject({ headers: { Authorization: "Bearer test-credential" }, redirect: "error", retry: 0 })
+      return {
+        includes: { users: [{ id: "123", username: "OpenAI" }] },
+        data: [
+          { id: "4000", author_id: "123", text: "Short preview", note_post: { text: "Actual text from the authorized OpenAI timeline" }, created_at: "2026-11-30T11:00:00Z" },
+          { id: "4001", author_id: "other", text: "Wrong author", created_at: "2026-11-30T11:01:00Z" },
+          { id: "4002", author_id: "123", text: "Invalid date", created_at: "invalid" },
+        ],
+      }
+    })
+    const context = { cloudflare: { env } }
+    expect(await twitter({ context } as never)).toEqual([
+      expect.objectContaining({ url: "https://x.com/OpenAI/status/4000", title: "Actual text from the authorized OpenAI timeline", pubDate: Date.parse("2026-11-30T11:00:00Z") }),
+      expect.objectContaining({ url: "https://x.com/thsottiaux/status/1000" }),
+    ])
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    now.mockReturnValue(Date.parse("2026-11-30T12:31:01Z"))
+    fetchMock.mockClear()
+    await twitter({ context: { ...context, newsnowManualRefresh: true } } as never)
+    expect(requestedUrls().some(url => url.includes("api.x.com"))).toBe(false)
+  })
+
+  it("does not switch endpoints when the authorized API is rate limited", async () => {
+    const event = { context: { cloudflare: { env: { NEWSNOW_X_BEARER_TOKEN: "test-credential", NEWSNOW_X_OPENAI_USER_ID: "123" } } } } as { context: Record<string, unknown> }
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.includes("codex-reset.com")) return tiboFeed()
+      if (url.includes("publish.x.com")) return oEmbed(url)
+      throw Object.assign(new Error("unpublished error details"), { statusCode: 429 })
+    })
+    expect(await twitter(event as never)).toHaveLength(1)
+    expect(requestedUrls()).toHaveLength(3)
+    expect(requestedUrls().at(-1)).toMatch(/^https:\/\/api\.x\.com\//)
+    expect(event.context.newsnowAccountStatus).toContainEqual(expect.objectContaining({ handle: "OpenAI", status: "unavailable", issues: ["x-openai-api:http-429"] }))
+    fetchMock.mockClear()
+    await twitter({ context: { ...event.context, newsnowManualRefresh: true } } as never)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
   it.each([false, true])("reads the combined cache once and preserves account collection time during migration (metadata: %s)", async (withMetadata) => {
     const previousTime = Date.now() - 31 * 60_000
     const previousOpenAI = { id: "old", title: "旧版真实 OpenAI 帖子", url: "https://x.com/OpenAI/status/3000", pubDate: previousTime - 60_000 }

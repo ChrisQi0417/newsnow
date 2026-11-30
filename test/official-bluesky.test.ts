@@ -77,7 +77,7 @@ describe("official publisher source requests", () => {
     expect(translateMock).toHaveBeenCalledWith(items, "apnews:https://apnews.com/")
   })
 
-  it.each(["apnews-world", "apnews-business", "apnews-fact-check"])("keeps the official public stream out of %s", async (id) => {
+  it.each(["apnews-business", "apnews-fact-check"])("keeps the official public stream out of %s", async (id) => {
     fetchMock.mockResolvedValue("<a href=\"/article/section-story\">Official editorial section headline</a>")
     expect(await apnews[id as keyof typeof apnews]!({} as never)).toHaveLength(1)
     expect(fetchMock).toHaveBeenCalledTimes(2)
