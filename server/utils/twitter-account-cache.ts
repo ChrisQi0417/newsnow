@@ -1,5 +1,6 @@
-import type { NewsItem } from "@shared/types"
+import type { NewsItem, SourceAccountStatus } from "@shared/types"
 import { ManualRefreshCooldown } from "@shared/consts"
+import type { CacheInfo } from "../types"
 import { SourceUnavailableError, sourceFailure } from "./source-failure"
 import { SourceRetryBaseDelay, SourceRetryMaxDelay, parseSourceRetryState, safeSourceIssues } from "./source-retry"
 import type { SourceRetryState } from "./source-retry"
@@ -20,8 +21,8 @@ export interface XAccountStore {
   get: (key: string) => Promise<AccountContent | undefined>
   set: (key: string, items: NewsItem[], accountStatus?: undefined, updated?: number) => Promise<unknown>
   getRetry?: (key: string) => Promise<SourceRetryState | undefined>
-  setRetry?: (key: string, state: SourceRetryState) => Promise<unknown>
-  clearRetry?: (key: string) => Promise<unknown>
+  setRetry?: (key: string, state: SourceRetryState, asOf?: number) => Promise<unknown>
+  clearRetry?: (key: string, asOf?: number) => Promise<unknown>
 }
 export interface XAccountFetchResult {
   items: NewsItem[]
@@ -45,7 +46,7 @@ const memory = new Map<CachedXHandle, AccountMemory>()
 const pending = new Map<CachedXHandle, Promise<AccountResult>>()
 export const xAccountCacheKey = (handle: CachedXHandle) => `twitter-account:${handle}`
 
-function validContent(value: AccountContent | undefined, handle: CachedXHandle, now: number): AccountContent | undefined {
+export function validXAccountContent(value: AccountContent | undefined, handle: CachedXHandle, now: number): AccountContent | undefined {
   if (!value || !Number.isFinite(value.updated) || value.updated < now - retention || value.updated > now + 60_000 || !Array.isArray(value.items)) return
   const items = value.items.filter((item) => {
     try {
@@ -59,6 +60,27 @@ function validContent(value: AccountContent | undefined, handle: CachedXHandle, 
   }).slice(0, 15)
   if (!items.length || JSON.stringify(items).length > 64 * 1024) return
   return { updated: value.updated, items }
+}
+
+export function retainXAccounts(cache: CacheInfo, now = Date.now()): CacheInfo | undefined {
+  if (cache.updated < now - retention || cache.updated > now + 60_000) return
+  const items: NewsItem[] = []
+  const accountStatus: SourceAccountStatus[] = []
+  for (const handle of ["thsottiaux", "OpenAI"] as const) {
+    const state = cache.accountStatus?.find(entry => entry.handle === handle)
+    const updated = state?.updatedTime ?? (state && state.status !== "success" ? Number.NaN : cache.updated)
+    const content = validXAccountContent({ items: cache.items, updated }, handle, now)
+    items.push(...(content?.items ?? []))
+    accountStatus.push({
+      handle,
+      status: content ? state?.status === "unavailable" ? "stale" : state?.status ?? "success" : "unavailable",
+      ...(content ? { updatedTime: content.updated } : {}),
+      ...(state?.nextRetryAt === undefined ? {} : { nextRetryAt: state.nextRetryAt }),
+      issues: state?.issues ?? [],
+    })
+  }
+  const retained = new Set(items.map(item => item.url))
+  return items.length ? { ...cache, items: cache.items.filter(item => retained.has(item.url)), accountStatus } : undefined
 }
 
 export function resetXAccountMemory() {
@@ -98,9 +120,9 @@ export async function loadXAccount(
     const now = Date.now()
     const state = memory.get(handle) ?? {}
     memory.set(handle, state)
-    let content = validContent(state.content, handle, now)
+    let content = validXAccountContent(state.content, handle, now)
     try {
-      const persisted = validContent(await store?.get(key), handle, now)
+      const persisted = validXAccountContent(await store?.get(key), handle, now)
       if (persisted && (!content || persisted.updated > content.updated || (persisted.updated === content.updated && state.contentPersisted))) {
         content = persisted
         state.contentPersisted = true
@@ -109,7 +131,7 @@ export async function loadXAccount(
     state.content = content
     if (!content && loadLegacyContent) {
       try {
-        content = validContent(await loadLegacyContent(), handle, now)
+        content = validXAccountContent(await loadLegacyContent(), handle, now)
         if (content) await persistContent()
       } catch { /* Missing legacy content must not prevent a fresh account fetch. */ }
     }
@@ -134,7 +156,7 @@ export async function loadXAccount(
 
     try {
       const fetched = await fetchPosts()
-      const fresh = validContent({ items: fetched.items, updated: Date.now() }, handle, Date.now())
+      const fresh = validXAccountContent({ items: fetched.items, updated: now }, handle, Date.now())
       if (!fresh) throw new SourceUnavailableError([sourceFailure(`x-${handle.toLowerCase()}`)])
       const issues = safeSourceIssues(fetched.issues)
       content = issues.length && content
@@ -145,7 +167,7 @@ export async function loadXAccount(
       state.retry = undefined
       state.retryPersisted = false
       try {
-        await store?.clearRetry?.(key)
+        await store?.clearRetry?.(key, now)
       } catch { /* Newer content suppresses a stale persisted retry. */ }
       return result()
     } catch (error) {
@@ -189,7 +211,7 @@ export async function loadXAccount(
       state.retryPersisted = false
       try {
         if (store?.setRetry) {
-          await store.setRetry(key, failure)
+          await store.setRetry(key, failure, now)
           state.retryPersisted = true
         }
       } catch { /* Keep local failure protection when storage is unavailable. */ }

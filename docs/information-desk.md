@@ -39,7 +39,9 @@ US technology and global markets while keeping China-focused reporting separate.
 - Cache hits preserve the actual stored retrieval timestamp. Server fallback
   responses carry an explicit refresh error without discarding cached items.
 - Device snapshots retain up to 30 items per public source for at most 24 hours,
-  capped at 60,000 characters each. Restored timestamps remain unchanged. Weather
+  capped at 60,000 characters each. X retains each account's last successful
+  collection for up to seven days and shares its cached posts and cooldowns
+  between regions through the production D1 binding. Restored timestamps remain unchanged. Weather
   is excluded because its result is specific to the viewer's approximate location.
 - Stale cache, source errors, offline state and partial account/weather results
   have visible states. Retrieval time never replaces article publication time.

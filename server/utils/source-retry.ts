@@ -20,8 +20,8 @@ export interface SourceRetryState {
 
 export interface SourceRetryStore {
   getRetry?: (key: string) => Promise<SourceRetryState | undefined>
-  setRetry?: (key: string, state: SourceRetryState) => Promise<void>
-  clearRetry?: (key: string) => Promise<unknown>
+  setRetry?: (key: string, state: SourceRetryState, asOf?: number) => Promise<void>
+  clearRetry?: (key: string, asOf?: number) => Promise<unknown>
 }
 
 // Retain protection when persistence is temporarily unavailable. This is an
@@ -82,7 +82,7 @@ export async function getSourceRetry(id: SourceRetryKey, store?: SourceRetryStor
   return retryStates.get(id)?.state
 }
 
-export async function recordSourceFailure(id: SourceRetryKey, previous: SourceRetryState | undefined, issues: string[], store?: SourceRetryStore, now = Date.now()) {
+export async function recordSourceFailure(id: SourceRetryKey, previous: SourceRetryState | undefined, issues: string[], store?: SourceRetryStore, now = Date.now(), startedAt = now) {
   const failures = Math.min(6, (previous?.failures ?? 0) + 1)
   const state: SourceRetryState = {
     failures,
@@ -95,18 +95,20 @@ export async function recordSourceFailure(id: SourceRetryKey, previous: SourceRe
   retryStates.set(id, local)
   try {
     if (store?.setRetry) {
-      await store.setRetry(id, state)
+      if (id === "twitter") await store.setRetry(id, state, startedAt)
+      else await store.setRetry(id, state)
       if (retryStates.get(id) === local) local.persisted = true
     }
   } catch { /* Keep the in-memory backoff even when persistence fails. */ }
   return state
 }
 
-export async function clearSourceRetry(id: SourceRetryKey, store?: SourceRetryStore) {
+export async function clearSourceRetry(id: SourceRetryKey, store?: SourceRetryStore, asOf?: number) {
   advanceRetryVersion(id)
   retryStates.delete(id)
   try {
-    await store?.clearRetry?.(id)
+    if (id === "twitter") await store?.clearRetry?.(id, asOf)
+    else await store?.clearRetry?.(id)
   } catch { /* A cache outage must not turn successful collection into an error. */ }
 }
 

@@ -10,6 +10,7 @@ import { sources } from "../shared/sources"
 const mocks = vi.hoisted(() => ({
   query: { id: "reuters" } as Record<string, string>,
   getter: vi.fn(),
+  tryStartXCollection: vi.fn(),
   get: vi.fn(),
   set: vi.fn(),
   getEntire: vi.fn(),
@@ -31,7 +32,7 @@ vi.mock("../server/getters", () => ({
   getGetter: async () => mocks.getter,
 }))
 vi.mock("../server/database/cache", () => ({
-  getCacheTable: async () => ({ get: mocks.get, set: mocks.set, getEntire: mocks.getEntire, getRetry: mocks.getRetry, setRetry: mocks.setRetry, clearRetry: mocks.clearRetry }),
+  getCacheTable: async () => ({ get: mocks.get, set: mocks.set, getEntire: mocks.getEntire, getRetry: mocks.getRetry, setRetry: mocks.setRetry, clearRetry: mocks.clearRetry, tryStartXCollection: mocks.tryStartXCollection }),
 }))
 vi.mock("../server/utils/translate", () => ({
   translateNewsItemsForOutput: async (value: Array<{ title: string }>) => value.map(item => ({ ...item, title: `中文：${item.title}` })),
@@ -48,6 +49,7 @@ const persistedRetries = new Map<string, SourceRetryState>()
 
 beforeEach(async () => {
   vi.resetAllMocks()
+  mocks.tryStartXCollection.mockResolvedValue(true)
   delete event.context.newsnowAccountStatus
   delete event.context.newsnowManualRefresh
   await clearSourceRetry(sourceRetryKey("reuters"))
@@ -68,6 +70,18 @@ beforeEach(async () => {
 afterEach(() => vi.restoreAllMocks())
 
 describe("desk cache transparency", () => {
+  it("serves X from its last collection while another region holds the lease", async () => {
+    mocks.query = { id: "twitter", latest: "true" }
+    const posts = [{ id: "1", title: "官方公告", url: "https://x.com/OpenAI/status/1" }]
+    mocks.get.mockResolvedValueOnce({ id: "twitter", items: posts, updated })
+    mocks.tryStartXCollection.mockResolvedValue(false)
+    expect(await handler(event)).toMatchObject({ id: "twitter", status: "cache", items: posts, updatedTime: updated })
+    mocks.get.mockResolvedValueOnce(undefined)
+    await expect(handler(event)).rejects.toMatchObject({ statusCode: 503 })
+    expect(mocks.getter).not.toHaveBeenCalled()
+    expect(mocks.setRetry).not.toHaveBeenCalled()
+    expect(mocks.setHeader).toHaveBeenCalledWith(event, "Retry-After", 60)
+  })
   it("keeps the retired Reuters sitemap cooldown separate from its new public publishing channel", async () => {
     const oldRetry = { failures: 4, lastAttemptAt: Date.now(), nextRetryAt: Date.now() + 7_200_000, issues: ["source:http-401"] }
     persistedRetries.set("reuters", oldRetry)

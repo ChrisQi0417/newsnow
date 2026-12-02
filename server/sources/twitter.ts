@@ -1,6 +1,7 @@
 import process from "node:process"
 import { load } from "cheerio"
 import type { NewsItem } from "@shared/types"
+import { reuseXPostTranslation } from "@shared/twitter"
 import { translateNewsItemsToChinese } from "../utils/translate"
 import { getCacheTable } from "../database/cache"
 import { SourceUnavailableError, sourceFailure } from "../utils/source-failure"
@@ -400,7 +401,7 @@ async function fetchAccountPosts(account: XAccount): Promise<XAccountFetchResult
 }
 
 export default defineSource(async (event) => {
-  const store = await getCacheTable()
+  const store = await getCacheTable(event)
   const env = event?.context?.cloudflare?.env
   const token = String(env?.NEWSNOW_X_BEARER_TOKEN ?? process.env.NEWSNOW_X_BEARER_TOKEN ?? "").trim()
   const userId = String(env?.NEWSNOW_X_OPENAI_USER_ID ?? process.env.NEWSNOW_X_OPENAI_USER_ID ?? "").trim()
@@ -422,5 +423,7 @@ export default defineSource(async (event) => {
   if (event?.context) event.context.newsnowAccountStatus = results.map(result => result.status)
   const items = curateFixedXPosts(results.flatMap(result => result.items), 30)
   if (!items.length) throw new SourceUnavailableError(results.flatMap(result => result.status.issues))
-  return translateNewsItemsToChinese(items, "twitter")
+  const previous = await loadLegacyContent()
+  const translations = new Map(previous?.items.map(item => [item.url, item]))
+  return translateNewsItemsToChinese(items.map(item => reuseXPostTranslation(item, translations.get(item.url))), "twitter")
 })

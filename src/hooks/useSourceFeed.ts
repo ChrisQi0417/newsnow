@@ -1,12 +1,13 @@
 import type { SourceID, SourceResponse } from "@shared/types"
 import { CachedTranslationRepairInterval } from "@shared/consts"
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { cacheSources, completeSourceRefresh, failSourceRefresh, refetchSources, scheduleSourceAutoRefresh, scheduleSourceTranslationRepair, shouldRepairCachedTranslation, sourceNeedsRefresh, sourceRefreshInterval, withSourceRequestLimit } from "~/utils/data"
 import { myFetch, safeParseString } from "~/utils"
-import { readSourceSnapshot, saveSourceSnapshot } from "~/utils/snapshots"
+import { readSourceSnapshot, rememberSourceResponse } from "~/utils/snapshots"
 import { isSourceResponse } from "~/utils/source-response"
 
 export function useDeskCache(ids: SourceID[]) {
+  const queryClient = useQueryClient()
   return useQuery({
     queryKey: ["desk-cache", ids],
     enabled: ids.some(id => id !== "weather" && !cacheSources.has(id)),
@@ -21,7 +22,13 @@ export function useDeskCache(ids: SourceID[]) {
       for (const entry of cached) {
         if (!entry || !ids.includes(entry.id) || !isSourceResponse(entry, entry.id)) continue
         const previous = cacheSources.get(entry.id)
-        if (!previous || new Date(previous.updatedTime).getTime() < new Date(entry.updatedTime).getTime()) cacheSources.set(entry.id, entry)
+        if (entry.id === "twitter") {
+          const retained = rememberSourceResponse(entry, previous)
+          cacheSources.set(entry.id, retained)
+          queryClient.setQueryData(["source", entry.id], retained)
+        } else if (!previous || new Date(previous.updatedTime).getTime() < new Date(entry.updatedTime).getTime()) {
+          cacheSources.set(entry.id, entry)
+        }
       }
       return cached || []
     },
@@ -55,11 +62,11 @@ export function useSourceFeed(id: SourceID) {
         if (repair && localCache) return localCache
         throw new Error("Invalid news source response")
       }
-      if (repair && localCache && new Date(data.updatedTime).getTime() < new Date(localCache.updatedTime).getTime()) return localCache
+      if (repair && id !== "twitter" && localCache && new Date(data.updatedTime).getTime() < new Date(localCache.updatedTime).getTime()) return localCache
       if (latest) completeSourceRefresh(id)
-      cacheSources.set(id, data)
-      saveSourceSnapshot(data)
-      return data
+      const retained = rememberSourceResponse(data, cacheSources.get(id))
+      cacheSources.set(id, retained)
+      return retained
     },
     initialData: () => {
       const snapshot = cacheSources.get(id) || readSourceSnapshot(id)

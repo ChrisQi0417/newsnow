@@ -16,6 +16,8 @@ import { repairCachedTranslation } from "#/utils/cached-translation-repair"
 
 const inFlightRefreshes = new Map<SourceID, Promise<CacheInfo>>()
 
+class XCollectionInProgress extends Error {}
+
 async function readableItems(id: SourceID, items: CacheInfo["items"], event: H3Event) {
   const binding = event.context.cloudflare?.env?.AI
   const ai = typeof binding?.run === "function" ? binding : undefined
@@ -42,6 +44,11 @@ async function repairCacheForOutput(cache: CacheInfo | undefined, event: H3Event
 
 async function refreshSource(id: SourceID, event: H3Event, cacheTable: Awaited<ReturnType<typeof getCacheTable>>, previousRetry?: SourceRetryState) {
   const load = async () => {
+    const startedAt = Date.now()
+    if (id === "twitter" && cacheTable && "tryStartXCollection" in cacheTable
+      && !await cacheTable.tryStartXCollection(startedAt)) {
+      throw new XCollectionInProgress()
+    }
     let readable: Awaited<ReturnType<typeof readableItems>>
     try {
       const getter = await getGetter(id)
@@ -54,14 +61,15 @@ async function refreshSource(id: SourceID, event: H3Event, cacheTable: Awaited<R
       if (id === "weather") throw error
       const issues = error instanceof SourceUnavailableError ? error.issues : [sourceFailure("source", error)]
       // Record once inside the coalesced fetch, not once per waiting request.
-      throw new SourceRefreshFailure(await recordSourceFailure(sourceRetryKey(id), previousRetry, issues, cacheTable))
+      throw new SourceRefreshFailure(await recordSourceFailure(sourceRetryKey(id), previousRetry, issues, cacheTable, Date.now(), startedAt))
     }
     const accountStatus = parseAccountStatus(event.context.newsnowAccountStatus)
-    const result: CacheInfo = { id, items: readable.items, updated: Date.now(), ...(accountStatus ? { accountStatus } : {}) }
-    if (id !== "weather") await clearSourceRetry(sourceRetryKey(id), cacheTable)
+    const result: CacheInfo = { id, items: readable.items, updated: id === "twitter" ? startedAt : Date.now(), ...(accountStatus ? { accountStatus } : {}) }
+    if (id !== "weather") await clearSourceRetry(sourceRetryKey(id), cacheTable, startedAt)
     if (cacheTable && id !== "weather") {
       try {
-        if (accountStatus) await cacheTable.set(id, readable.items, accountStatus)
+        if (id === "twitter") await cacheTable.set(id, readable.items, accountStatus, result.updated)
+        else if (accountStatus) await cacheTable.set(id, readable.items, accountStatus)
         else await cacheTable.set(id, readable.items)
         forgetSourceSuccess(id)
       } catch {
@@ -123,7 +131,7 @@ export default defineEventHandler(async (event): Promise<SourceResponse> => {
 
     const requestScoped = id === "weather"
     if (requestScoped) setHeader(event, "Cache-Control", "private, no-store")
-    const cacheTable = requestScoped ? undefined : await getCacheTable()
+    const cacheTable = requestScoped ? undefined : await getCacheTable(event)
     // Date.now() in Cloudflare Worker will not update throughout the entire runtime.
     const now = Date.now()
     let cache: CacheInfo | undefined
@@ -199,6 +207,11 @@ export default defineEventHandler(async (event): Promise<SourceResponse> => {
         ...accountStatusFields(refreshed.accountStatus),
       }
     } catch (e) {
+      if (e instanceof XCollectionInProgress) {
+        setHeader(event, "Retry-After", Math.ceil(ManualRefreshCooldown / 1000))
+        if (!cache?.items.length) throw createError({ statusCode: 503, message: "X 账号正在更新，请稍后再试" })
+        return { status: "cache", id, updatedTime: cache.updated, ...cachedItems(cache.items), ...accountStatusFields(cache.accountStatus) }
+      }
       cache = await repairCacheForOutput(cache, event, cacheTable)
       if (e instanceof SourceRefreshFailure) return deferSourceRefresh(event, id, e.retry, cache)
       if (cache!) {

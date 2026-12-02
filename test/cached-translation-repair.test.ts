@@ -65,6 +65,15 @@ beforeEach(async () => {
 afterEach(() => vi.restoreAllMocks())
 
 describe("cached Chinese translation repair", () => {
+  it("leaves partial X titles for the region that already claimed the shared repair", async () => {
+    const twitter = { ...cache, id: "twitter" as const }
+    const store = { ...mocks, tryStartXTranslation: vi.fn(async () => false) }
+    expect(await repair(twitter, ai, store)).toEqual(twitter)
+    expect(store.tryStartXTranslation).toHaveBeenCalledWith(now)
+    expect(mocks.translate).not.toHaveBeenCalled()
+    expect(mocks.set).not.toHaveBeenCalled()
+  })
+
   it("repairs titles with the existing binding and preserves collection and account metadata", async () => {
     const result = await repair(cache, ai, mocks)
     expect(result).toEqual({ ...cache, items: [{ ...cache.items[0], title: "已有新闻的中文翻译" }] })

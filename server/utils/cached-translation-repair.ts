@@ -8,6 +8,7 @@ import { readSourceSuccess } from "./source-memory-cache"
 interface TranslationRepairStore {
   get: (key: string) => Promise<CacheInfo | undefined>
   set: (key: string, items: CacheInfo["items"], accountStatus?: CacheInfo["accountStatus"], updated?: number) => Promise<unknown>
+  tryStartXTranslation?: (now: number) => Promise<boolean | undefined>
 }
 
 // Keys are restricted to the validated source registry by the API caller.
@@ -46,10 +47,12 @@ export async function repairCachedTranslation(
       if (marker?.id === key && marker.updated <= now && marker.updated > attemptedAt) attemptedAt = marker.updated
     } catch { /* Instance-local cooldown survives a storage outage. */ }
     if (attemptedAt && now - attemptedAt < CachedTranslationRepairInterval) return cache
+    const claimed = cache.id === "twitter" ? await store?.tryStartXTranslation?.(now) : undefined
+    if (claimed === false) return cache
     attempts.set(cache.id, now)
     try {
       // Persist before inference, including when inference later fails.
-      await store?.set(key, [], undefined, now)
+      if (claimed === undefined) await store?.set(key, [], undefined, now)
     } catch { /* Keep the bounded instance-local cooldown. */ }
 
     let items: CacheInfo["items"]

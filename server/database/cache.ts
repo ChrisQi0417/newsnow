@@ -1,10 +1,13 @@
 import process from "node:process"
 import type { NewsItem, SourceAccountStatus, SourceID } from "@shared/types"
 import type { Database } from "db0"
+import type { H3Event } from "h3"
 import type { CacheInfo, CacheRow } from "../types"
 import { parseSourceRetryState } from "../utils/source-retry"
 import type { SourceRetryState } from "../utils/source-retry"
 import { parseAccountStatus } from "../utils/account-status"
+import { retainXAccounts } from "../utils/twitter-account-cache"
+import { SharedXCache } from "./shared-x-cache"
 
 const edgeCacheBaseUrl = "https://newsnow-1nq.pages.dev/__internal-cache/sources-v1"
 const edgeCacheMaxAge = 7 * 24 * 60 * 60
@@ -40,8 +43,39 @@ function edgeRetryRequest(key: string) {
 export class EdgeCache {
   private cache
 
-  constructor(cache: EdgeRuntimeCache) {
+  constructor(cache: EdgeRuntimeCache, private sharedX?: SharedXCache) {
     this.cache = cache
+  }
+
+  async tryStartXCollection(now: number) {
+    try {
+      return this.sharedX ? await this.sharedX.tryStartCollection(now) : true
+    } catch {
+      return true
+    }
+  }
+
+  async tryStartXTranslation(now: number) {
+    try {
+      return await this.sharedX?.tryStartTranslation(now)
+    } catch { /* The existing regional repair marker remains available during outages. */ }
+  }
+
+  private async write(key: string, primary: (store: SharedXCache) => Promise<boolean>, mirror: () => Promise<unknown>) {
+    if (this.sharedX?.handles(key)) {
+      try {
+        if (!await primary(this.sharedX)) return
+      } catch {
+        await mirror()
+        return
+      }
+      // D1 has accepted the write. Keep the regional cache warm for outages.
+      try {
+        await mirror()
+      } catch { /* The shared record remains available. */ }
+      return
+    }
+    await mirror()
   }
 
   async set(key: string, value: NewsItem[], accountStatus?: SourceAccountStatus[], updated = Date.now()) {
@@ -51,28 +85,34 @@ export class EdgeCache {
       items: value,
       ...(accountStatus ? { accountStatus: parseAccountStatus(accountStatus) } : {}),
     }
-    await this.cache.put(edgeCacheRequest(key), new Response(JSON.stringify(data), {
+    await this.write(key, db => db.set(key, value, accountStatus, updated), () => this.cache.put(edgeCacheRequest(key), new Response(JSON.stringify(data), {
       headers: {
         "Cache-Control": `public, max-age=${edgeCacheMaxAge}`,
         "Content-Type": "application/json; charset=utf-8",
       },
-    }))
+    })))
     logger.success(`set ${key} edge cache`)
   }
 
   async get(key: string): Promise<CacheInfo | undefined> {
+    if (this.sharedX?.handles(key)) {
+      try {
+        return await this.sharedX.get(key)
+      } catch { /* Fall through to the regional copy. */ }
+    }
     try {
       const response = await this.cache.match(edgeCacheRequest(key))
       if (!response?.ok) return
       const data = await response.json() as Partial<CacheInfo>
       if (data.id !== key || !Number.isFinite(data.updated) || !Array.isArray(data.items)) return
       logger.success(`get ${key} edge cache`)
-      return {
+      const cache = {
         id: key as SourceID,
         updated: data.updated as number,
         items: data.items,
         ...(data.accountStatus ? { accountStatus: parseAccountStatus(data.accountStatus) } : {}),
       }
+      return key === "twitter" && this.sharedX ? retainXAccounts(cache) : cache
     } catch {}
   }
 
@@ -89,23 +129,28 @@ export class EdgeCache {
   }
 
   async getRetry(key: string): Promise<SourceRetryState | undefined> {
+    if (this.sharedX?.handles(key)) {
+      try {
+        return await this.sharedX.getRetry(key)
+      } catch { /* Fall through during a D1 outage. */ }
+    }
     const response = await this.cache.match(edgeRetryRequest(key))
     if (!response?.ok) return
     const value = await response.json() as { id?: unknown, state?: unknown }
     return value.id === key ? parseSourceRetryState(value.state) : undefined
   }
 
-  async setRetry(key: string, state: SourceRetryState) {
-    await this.cache.put(edgeRetryRequest(key), new Response(JSON.stringify({ id: key, state }), {
+  async setRetry(key: string, state: SourceRetryState, asOf = state.lastAttemptAt) {
+    await this.write(key, db => db.setRetry(key, state, asOf), () => this.cache.put(edgeRetryRequest(key), new Response(JSON.stringify({ id: key, state }), {
       headers: {
         "Cache-Control": `public, max-age=${edgeCacheMaxAge}`,
         "Content-Type": "application/json; charset=utf-8",
       },
-    }))
+    })))
   }
 
-  async clearRetry(key: string) {
-    return this.cache.delete(edgeRetryRequest(key))
+  async clearRetry(key: string, asOf = Date.now()) {
+    await this.write(key, db => db.clearRetry(key, asOf), () => this.cache.delete(edgeRetryRequest(key)))
   }
 }
 
@@ -195,11 +240,14 @@ export class Cache {
   }
 }
 
-export async function getCacheTable() {
+export async function getCacheTable(event?: H3Event) {
   if (process.env.ENABLE_CACHE === "false") return
 
   const runtimeCache = getRuntimeCache()
-  if (runtimeCache) return new EdgeCache(runtimeCache)
+  if (runtimeCache) {
+    const binding = event?.context?.cloudflare?.env?.NEWSNOW_X_DB
+    return new EdgeCache(runtimeCache, binding && typeof binding.prepare === "function" ? new SharedXCache(binding) : undefined)
+  }
 
   try {
     const db = useDatabase()

@@ -8,7 +8,7 @@ import { accountStatusFields } from "#/utils/account-status"
 export default defineEventHandler(async (event) => {
   try {
     const { sources: _ }: { sources: SourceID[] } = await readBody(event)
-    const cacheTable = await getCacheTable()
+    const cacheTable = await getCacheTable(event)
     const ids = Array.isArray(_) ? [...new Set(_.filter(k => sources[k] && k !== "weather"))] : []
     if (ids?.length && cacheTable) {
       const caches = await cacheTable.getEntire(ids)

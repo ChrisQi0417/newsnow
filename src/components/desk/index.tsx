@@ -87,6 +87,7 @@ function SourcePanel({ ids, states, search, onOpen, refreshDisabled }: { ids: So
   const [account, setAccount] = useState("all")
   const [selectedId, setSelectedId] = useState(ids[0])
   const id = ids.includes(selectedId) ? selectedId : ids[0]
+  const isOpenAIAccount = id === "twitter" && account === "openai"
   const state = states[id]
   const { isFocused, toggleFocus } = useFocusWith(id)
   const { refresh } = useRefetch()
@@ -165,8 +166,8 @@ function SourcePanel({ ids, states, search, onOpen, refreshDisabled }: { ids: So
             )
           : <div className="panel-empty">{state?.error ? "暂未取得内容，请稍后重试。" : search ? "没有匹配的消息" : "来源暂未返回消息"}</div>}
       <footer className="source-footer">
-        <a href={sources[id].home} target="_blank" rel="noopener noreferrer">
-          来源网站
+        <a href={isOpenAIAccount ? "https://x.com/OpenAI" : sources[id].home} target="_blank" rel="noopener noreferrer">
+          {isOpenAIAccount ? "查看 OpenAI 官方账号" : "来源网站"}
           <DeskIcon name="i-ph:arrow-up-right" />
         </a>
         {items.length > 5 && (
