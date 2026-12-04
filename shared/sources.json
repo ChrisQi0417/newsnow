@@ -199,10 +199,10 @@
     "title": "科技"
   },
   "twitter": {
-    "title": "Tibo 与 OpenAI",
+    "title": "Tibo、OpenAI 与 @nolimitgains",
     "name": "Twitter/X",
     "type": "realtime",
-    "desc": "仅收录 Tibo（@thsottiaux）和 OpenAI 官方账号（@OpenAI）的 X 帖子",
+    "desc": "收录 Tibo（@thsottiaux）、OpenAI 官方账号（@OpenAI）和 @nolimitgains 的 X 帖子",
     "column": "tech",
     "home": "https://x.com/thsottiaux",
     "color": "blue",

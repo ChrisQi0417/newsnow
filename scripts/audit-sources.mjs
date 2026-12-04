@@ -45,7 +45,7 @@ async function worker() {
       const englishOnly = titles.filter((title, index) => !identifiers[index] && latinPattern.test(title) && !chinesePattern.test(title))
       const chineseCount = titles.filter(title => chinesePattern.test(title)).length
       const unavailableItemIds = id === "weather" ? items.filter(item => String(item.id).endsWith("-unavailable")).map(item => item.id) : []
-      const missingAccounts = id === "twitter" ? ["thsottiaux", "openai"].filter(account => !items.some(item => String(item.url).toLowerCase().includes(`/${account}/status/`))) : []
+      const missingAccounts = id === "twitter" ? ["thsottiaux", "openai", "nolimitgains"].filter(account => !items.some(item => /^https:\/\/x\.com\/(\w+)\/status\/\d+$/i.exec(item.url)?.[1].toLowerCase() === account)) : []
       const dataComplete = unavailableItemIds.length === 0 && missingAccounts.length === 0 && !data.partial
       const times = items.map(item => new Date(item.pubDate || item.extra?.date || "").getTime()).filter(Number.isFinite)
       const updated = typeof data.updatedTime === "number" ? data.updatedTime : Date.parse(data.updatedTime)

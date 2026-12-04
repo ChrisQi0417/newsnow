@@ -26,6 +26,7 @@ describe("manual maintenance refresh", () => {
     { partial: true, accountStatus: undefined, message: "部分内容未完整返回" },
     { partial: false, accountStatus: [{ handle: "OpenAI", status: "unavailable" }], message: "受影响账号：OpenAI 官方" },
     { partial: undefined, accountStatus: [{ handle: "thsottiaux", status: "stale" }], message: "受影响账号：Tibo" },
+    { partial: true, accountStatus: [{ handle: "nolimitgains", status: "unavailable" }], message: "受影响账号：@nolimitgains" },
   ])("fails partial collection without adding another request ($message)", async ({ partial, accountStatus, message }) => {
     const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ items: [{ title: "已采集新闻" }], partial, accountStatus })))
     vi.stubGlobal("fetch", fetch)

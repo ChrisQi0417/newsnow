@@ -176,12 +176,12 @@ export const originSources = {
   },
   twitter: {
     name: "Twitter/X",
-    title: "Tibo 与 OpenAI",
+    title: "Tibo、OpenAI 与 @nolimitgains",
     type: "realtime",
     column: "tech",
     color: "blue",
     interval: Time.Fast,
-    desc: "仅收录 Tibo（@thsottiaux）和 OpenAI 官方账号（@OpenAI）的 X 帖子",
+    desc: "收录 Tibo（@thsottiaux）、OpenAI 官方账号（@OpenAI）和 @nolimitgains 的 X 帖子",
     home: "https://x.com/thsottiaux",
   },
   truthsocial: {

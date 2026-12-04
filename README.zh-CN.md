@@ -27,7 +27,7 @@
 
 - **全球股市：** 美国、中国、日本、韩国主要指数，以及美元指数和黄金
 - **天气与事件：** 根据 IP 估算的当地天气、北京天气、实时台风和近期全球地震
-- **美国与科技：** 特朗普 Truth Social、Tibo 与 OpenAI 的 X 信息、美国 AI、GitHub Trending、Apple News/Podcasts
+- **美国与科技：** 特朗普 Truth Social、Tibo、OpenAI 和 @nolimitgains 的 X 信息、美国 AI、GitHub Trending、Apple News/Podcasts
 - **财经与央行：** Pi Network、美联储、路透社、美联社、法新社、彭博社、金融时报、华尔街日报和日经亚洲
 - **国际新闻：** BBC News、BBC World Service、德国之声、France 24、NHK World、经济学人、法广和联合国新闻
 - **中国相关：** 中国政府网、人民网、中国新闻网、新华社英文和南华早报
@@ -53,7 +53,7 @@
 
 ### 环境变量配置
 
-生产站在 Cloudflare Pages 将 D1 数据库 `newsnow-x-cache` 绑定为 `NEWSNOW_X_DB`，与翻译用的 `AI` 绑定同时使用。X 的两个账号分别保存最近一次取得的帖子、采集时间和重试时间。不同地区的访客共用这些记录，限流期间仍可查看最近七天内采集的内容。
+生产站在 Cloudflare Pages 将 D1 数据库 `newsnow-x-cache` 绑定为 `NEWSNOW_X_DB`，与翻译用的 `AI` 绑定同时使用。X 的三个账号分别保存最近一次取得的帖子、采集时间和重试时间。不同地区的访客共用这些记录，限流期间仍可查看最近七天内采集的内容。合并列表最多收录 30 条，每个账号优先保留最新 10 条，剩余位置按发布时间补齐。
 
 首次配置此专用数据库时，在 D1 控制台执行 `CREATE TABLE IF NOT EXISTS cache (id TEXT PRIMARY KEY, updated INTEGER NOT NULL, data TEXT NOT NULL)`，然后重新部署 Pages。
 

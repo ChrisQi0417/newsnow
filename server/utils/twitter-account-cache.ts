@@ -1,18 +1,13 @@
 import type { NewsItem, SourceAccountStatus } from "@shared/types"
 import { ManualRefreshCooldown } from "@shared/consts"
+import { fixedXAccounts, limitXPosts, xPostHandle } from "@shared/twitter"
 import type { CacheInfo } from "../types"
 import { SourceUnavailableError, sourceFailure } from "./source-failure"
 import { SourceRetryBaseDelay, SourceRetryMaxDelay, parseSourceRetryState, safeSourceIssues } from "./source-retry"
 import type { SourceRetryState } from "./source-retry"
 
-export type CachedXHandle = "OpenAI" | "thsottiaux"
-export interface XAccountStatus {
-  handle: CachedXHandle
-  status: "success" | "stale" | "unavailable"
-  updatedTime?: number
-  nextRetryAt?: number
-  issues: string[]
-}
+export type CachedXHandle = SourceAccountStatus["handle"]
+export type XAccountStatus = SourceAccountStatus
 interface AccountContent {
   items: NewsItem[]
   updated: number
@@ -41,23 +36,15 @@ interface AccountMemory {
 
 const interval = 30 * 60_000
 const retention = 7 * 24 * 60 * 60_000
-// Only the two fixed handles can occupy these maps. Bound retained content too.
+// Only the fixed handles can occupy these maps. Bound retained content too.
 const memory = new Map<CachedXHandle, AccountMemory>()
 const pending = new Map<CachedXHandle, Promise<AccountResult>>()
 export const xAccountCacheKey = (handle: CachedXHandle) => `twitter-account:${handle}`
 
 export function validXAccountContent(value: AccountContent | undefined, handle: CachedXHandle, now: number): AccountContent | undefined {
   if (!value || !Number.isFinite(value.updated) || value.updated < now - retention || value.updated > now + 60_000 || !Array.isArray(value.items)) return
-  const items = value.items.filter((item) => {
-    try {
-      const url = new URL(item.url)
-      return url.protocol === "https:" && url.hostname === "x.com"
-        && new RegExp(`^/${handle}/status/\\d+$`, "i").test(url.pathname)
-        && typeof item.title === "string" && Boolean(item.title.trim())
-    } catch {
-      return false
-    }
-  }).slice(0, 15)
+  const items = value.items.filter(item => xPostHandle(item?.url) === handle
+    && typeof item.title === "string" && Boolean(item.title.trim())).slice(0, 15)
   if (!items.length || JSON.stringify(items).length > 64 * 1024) return
   return { updated: value.updated, items }
 }
@@ -66,7 +53,7 @@ export function retainXAccounts(cache: CacheInfo, now = Date.now()): CacheInfo |
   if (cache.updated < now - retention || cache.updated > now + 60_000) return
   const items: NewsItem[] = []
   const accountStatus: SourceAccountStatus[] = []
-  for (const handle of ["thsottiaux", "OpenAI"] as const) {
+  for (const { handle } of fixedXAccounts) {
     const state = cache.accountStatus?.find(entry => entry.handle === handle)
     const updated = state?.updatedTime ?? (state && state.status !== "success" ? Number.NaN : cache.updated)
     const content = validXAccountContent({ items: cache.items, updated }, handle, now)
@@ -80,7 +67,7 @@ export function retainXAccounts(cache: CacheInfo, now = Date.now()): CacheInfo |
     })
   }
   const retained = new Set(items.map(item => item.url))
-  return items.length ? { ...cache, items: cache.items.filter(item => retained.has(item.url)), accountStatus } : undefined
+  return items.length ? { ...cache, items: limitXPosts(cache.items.filter(item => retained.has(item.url))), accountStatus } : undefined
 }
 
 export function resetXAccountMemory() {

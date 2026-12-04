@@ -1,10 +1,11 @@
 import type { SourceAccountStatus } from "@shared/types"
+import { fixedXAccounts } from "@shared/twitter"
 import { safeSourceIssues } from "./source-retry"
 
 export function parseAccountStatus(value: unknown): SourceAccountStatus[] | undefined {
   if (!Array.isArray(value)) return
   const states = value.filter((entry): entry is SourceAccountStatus => !!entry && typeof entry === "object"
-    && ["thsottiaux", "OpenAI"].includes(entry.handle)
+    && fixedXAccounts.some(account => account.handle === entry.handle)
     && ["success", "stale", "unavailable"].includes(entry.status)
     && (entry.updatedTime === undefined || (Number.isFinite(entry.updatedTime) && entry.updatedTime >= 0))
     && (entry.nextRetryAt === undefined || (Number.isFinite(entry.nextRetryAt) && entry.nextRetryAt >= 0)))

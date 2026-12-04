@@ -92,13 +92,36 @@ it("uses matching cached Chinese on hydration and rejects mismatched or older ov
   await a.set("twitter", [tibo, openAI], statuses, now)
   const chinese = { ...openAI, title: "已有的中文译文" }
   await a.set("translation-result:twitter", [tibo, chinese], undefined, now)
-  expect(await b.getEntire(["twitter"])).toEqual([expect.objectContaining({ updated: now, items: [tibo, chinese], accountStatus: statuses })])
+  expect(await b.getEntire(["twitter"])).toEqual([expect.objectContaining({
+    updated: now,
+    items: [tibo, chinese],
+    accountStatus: [...statuses, { handle: "nolimitgains", status: "unavailable", issues: [] }],
+  })])
   await a.set("twitter", [tibo], undefined, now - 1)
   expect((await b.get("twitter"))?.items).toEqual([tibo, chinese])
   await a.set("translation-result:twitter", [tibo, { ...chinese, url: tibo.url }], undefined, now)
   expect((await b.get("twitter"))?.items).toEqual([tibo, openAI])
   await a.set("twitter", [tibo, openAI], statuses, now + 1)
   expect((await b.get("twitter"))?.items).toEqual([tibo, openAI])
+})
+
+it("recovers a third account from D1 even when a legacy two-account aggregate is already full", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(now)
+  const db = sharedDatabase()
+  const a = region(db)
+  const b = region(db)
+  const gains = { id: "3", url: "https://x.com/nolimitgains/status/3", title: "较早的消息", pubDate: now - 60 * minute }
+  const items = Array.from({ length: 30 }, (_, i) => ({
+    id: String(100 + i),
+    title: "更新的消息",
+    url: `https://x.com/${i < 15 ? "thsottiaux" : "OpenAI"}/status/${100 + i}`,
+    pubDate: now - i * minute,
+  }))
+  await a.set("twitter", items, statuses, now)
+  await a.set("twitter-account:nolimitgains", [gains, openAI], undefined, now - minute)
+  const restored = await b.get("twitter")
+  expect(restored?.items).toEqual([...items.slice(0, 29), gains])
+  expect(restored?.accountStatus).toContainEqual({ handle: "nolimitgains", status: "stale", updatedTime: now - minute, issues: [] })
 })
 
 it("fills a partial aggregate from the matching account and expires each account on its own clock", async () => {

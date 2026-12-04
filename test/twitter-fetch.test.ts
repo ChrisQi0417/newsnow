@@ -32,12 +32,15 @@ function oEmbed(requestUrl: string) {
   }
 }
 
+const gainsTimeline = "https://syndication.twitter.com/srv/timeline-profile/screen-name/nolimitgains"
+const gainsPost = "https://x.com/nolimitgains/status/5000"
+
 function embedded(handle = "OpenAI") {
   return `<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({
     props: { pageProps: { timeline: { entries: [{ type: "tweet", content: { tweet: {
-      id_str: "2000",
+      id_str: handle.toLowerCase() === "nolimitgains" ? "5000" : "2000",
       created_at: "2026-10-21T10:00:00Z",
-      full_text: "Official account post",
+      full_text: `Post by @${handle}`,
       user: { screen_name: handle },
     } } }] } } },
   })}</script>`
@@ -66,48 +69,102 @@ describe("x source request budget", () => {
         return oEmbed(url)
       }
       expect(active).toBe(0)
+      if (url === gainsTimeline) return embedded("NoLimitGains")
       expect(url).toBe("https://syndication.twitter.com/srv/timeline-profile/screen-name/OpenAI")
       return embedded()
     })
 
-    expect(await twitter({} as never)).toHaveLength(11)
+    const results = await twitter({} as never)
+    expect(results).toHaveLength(12)
+    expect(results).toContainEqual(expect.objectContaining({ url: gainsPost, title: "Post by @NoLimitGains" }))
     expect(maximum).toBe(2)
-    expect(fetchMock).toHaveBeenCalledTimes(12)
-    expect(requestedUrls().filter(url => url.includes("timeline-profile"))).toHaveLength(1)
+    expect(fetchMock).toHaveBeenCalledTimes(13)
+    expect(requestedUrls().filter(url => url.includes("timeline-profile"))).toHaveLength(2)
     expect(requestedUrls().some(url => url.startsWith("https://x.com/"))).toBe(false)
   })
 
-  it("stops OpenAI requests on HTTP 429 and preserves available Tibo content", async () => {
+  it("stops OpenAI requests on HTTP 429 and preserves available Tibo and nolimitgains content", async () => {
     fetchMock.mockImplementation(async (url: string) => {
       const target = new URL(url)
       if (target.hostname === "codex-reset.com") return tiboFeed()
       if (target.hostname === "publish.x.com") return oEmbed(url)
+      if (url === gainsTimeline) return embedded("nolimitgains")
       throw Object.assign(new Error("Rate limit exceeded"), { statusCode: 429 })
     })
 
     const event = { context: {} as Record<string, unknown> }
-    expect(await twitter(event as never)).toEqual([expect.objectContaining({ url: "https://x.com/thsottiaux/status/1000" })])
-    expect(fetchMock).toHaveBeenCalledTimes(3)
-    expect(requestedUrls().at(-1)).toContain("timeline-profile/screen-name/OpenAI")
+    expect(await twitter(event as never)).toEqual([
+      expect.objectContaining({ url: "https://x.com/thsottiaux/status/1000" }),
+      expect.objectContaining({ url: gainsPost }),
+    ])
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+    expect(requestedUrls().at(-2)).toContain("timeline-profile/screen-name/OpenAI")
     expect(requestedUrls()).not.toContain("https://x.com/OpenAI")
     expect(event.context.newsnowAccountStatus).toEqual([
       expect.objectContaining({ handle: "thsottiaux", status: "success", issues: [] }),
       expect.objectContaining({ handle: "OpenAI", status: "unavailable", issues: ["x-openai-embed:http-429"], nextRetryAt: expect.any(Number) }),
+      expect.objectContaining({ handle: "nolimitgains", status: "success", issues: [] }),
     ])
     fetchMock.mockClear()
-    expect(await twitter({ context: { newsnowManualRefresh: true } } as never)).toHaveLength(1)
+    expect(await twitter({ context: { newsnowManualRefresh: true } } as never)).toHaveLength(2)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it("rejects another author's posts on the nolimitgains timeline and profile", async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.includes("codex-reset.com")) return tiboFeed()
+      if (url.includes("publish.x.com")) return oEmbed(url)
+      if (url === "https://x.com/nolimitgains") {
+        return `<article><meta itemprop="alternateName" content="@OpenAI"><meta itemprop="articleBody" content="Wrong author"><meta itemprop="url" content="${gainsPost}"></article>`
+      }
+      return embedded("OpenAI")
+    })
+    const event = { context: {} as Record<string, unknown> }
+    const items = await twitter(event as never)
+    expect(items).toHaveLength(2)
+    expect(items.some(item => item.url.includes("/nolimitgains/"))).toBe(false)
+    expect(requestedUrls().slice(-2)).toEqual([gainsTimeline, "https://x.com/nolimitgains"])
+    expect(event.context.newsnowAccountStatus).toContainEqual(expect.objectContaining({ handle: "nolimitgains", status: "unavailable" }))
+  })
+
+  it("keeps the last nolimitgains post and honors its own 429 cooldown even on manual refresh", async () => {
+    const previousTime = Date.now() - 31 * 60_000
+    const previous = { id: "5000", title: "上次采集的帖子", url: gainsPost, pubDate: previousTime - 60_000 }
+    cacheMock.mockResolvedValue({
+      get: async (key: string) => key === "twitter-account:nolimitgains" ? { items: [previous], updated: previousTime } : undefined,
+    })
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.includes("codex-reset.com")) return tiboFeed()
+      if (url.includes("publish.x.com")) return oEmbed(url)
+      if (url === gainsTimeline) throw Object.assign(new Error("Rate limit exceeded"), { statusCode: 429 })
+      return embedded()
+    })
+    const event = { context: {} as Record<string, unknown> }
+    expect(await twitter(event as never)).toContainEqual(previous)
+    expect(requestedUrls()).toHaveLength(4)
+    expect(requestedUrls().at(-1)).toBe(gainsTimeline)
+    expect(event.context.newsnowAccountStatus).toContainEqual(expect.objectContaining({
+      handle: "nolimitgains",
+      status: "stale",
+      issues: ["x-nolimitgains-embed:http-429"],
+      updatedTime: previousTime,
+      nextRetryAt: expect.any(Number),
+    }))
+    fetchMock.mockClear()
+    expect(await twitter({ context: { newsnowManualRefresh: true } } as never)).toContainEqual(previous)
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it("preserves diagnostic codes for each account when all upstreams are rate limited", async () => {
     fetchMock.mockRejectedValue(Object.assign(new Error("Rate limit exceeded"), { statusCode: 429 }))
     const event = { context: {} as Record<string, unknown> }
-    await expect(twitter(event as never)).rejects.toMatchObject({ issues: ["x-thsottiaux-verified:http-429", "x-openai-embed:http-429"] })
+    await expect(twitter(event as never)).rejects.toMatchObject({ issues: ["x-thsottiaux-verified:http-429", "x-openai-embed:http-429", "x-nolimitgains-embed:http-429"] })
     expect(event.context.newsnowAccountStatus).toEqual([
       expect.objectContaining({ handle: "thsottiaux", status: "unavailable" }),
       expect.objectContaining({ handle: "OpenAI", status: "unavailable" }),
+      expect.objectContaining({ handle: "nolimitgains", status: "unavailable" }),
     ])
-    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock).toHaveBeenCalledTimes(3)
   })
 
   it("uses a single authenticated timeline read for the configured OpenAI account", async () => {
@@ -117,6 +174,7 @@ describe("x source request budget", () => {
       const target = new URL(url)
       if (target.hostname === "codex-reset.com") return tiboFeed()
       if (target.hostname === "publish.x.com") return oEmbed(url)
+      if (url === gainsTimeline) return embedded("nolimitgains")
       expect(target.origin).toBe("https://api.x.com")
       expect(target.pathname).toBe("/2/users/123/tweets")
       expect(target.searchParams.get("max_results")).toBe("5")
@@ -135,8 +193,10 @@ describe("x source request budget", () => {
     expect(await twitter({ context } as never)).toEqual([
       expect.objectContaining({ url: "https://x.com/OpenAI/status/4000", title: "Actual text from the authorized OpenAI timeline", pubDate: Date.parse("2026-11-30T11:00:00Z") }),
       expect.objectContaining({ url: "https://x.com/thsottiaux/status/1000" }),
+      expect.objectContaining({ url: gainsPost }),
     ])
-    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+    expect(fetchMock.mock.calls.find(([url]) => url === gainsTimeline)?.[1].headers).not.toHaveProperty("Authorization")
     now.mockReturnValue(Date.parse("2026-11-30T12:31:01Z"))
     fetchMock.mockClear()
     await twitter({ context: { ...context, newsnowManualRefresh: true } } as never)
@@ -148,11 +208,13 @@ describe("x source request budget", () => {
     fetchMock.mockImplementation(async (url: string) => {
       if (url.includes("codex-reset.com")) return tiboFeed()
       if (url.includes("publish.x.com")) return oEmbed(url)
+      if (url === gainsTimeline) return embedded("nolimitgains")
       throw Object.assign(new Error("unpublished error details"), { statusCode: 429 })
     })
-    expect(await twitter(event as never)).toHaveLength(1)
-    expect(requestedUrls()).toHaveLength(3)
-    expect(requestedUrls().at(-1)).toMatch(/^https:\/\/api\.x\.com\//)
+    expect(await twitter(event as never)).toHaveLength(2)
+    expect(requestedUrls()).toHaveLength(4)
+    expect(requestedUrls().at(-2)).toMatch(/^https:\/\/api\.x\.com\//)
+    expect(requestedUrls().at(-1)).toBe(gainsTimeline)
     expect(event.context.newsnowAccountStatus).toContainEqual(expect.objectContaining({ handle: "OpenAI", status: "unavailable", issues: ["x-openai-api:http-429"] }))
     fetchMock.mockClear()
     await twitter({ context: { ...event.context, newsnowManualRefresh: true } } as never)
@@ -174,11 +236,13 @@ describe("x source request budget", () => {
     fetchMock.mockImplementation(async (url: string) => {
       if (url.includes("codex-reset.com")) return tiboFeed()
       if (url.includes("publish.x.com")) return oEmbed(url)
+      if (url === gainsTimeline) return embedded("nolimitgains")
       throw Object.assign(new Error("Rate limit exceeded"), { statusCode: 429 })
     })
     const event = { context: {} as Record<string, unknown> }
     expect(await twitter(event as never)).toEqual(expect.arrayContaining([
       previousOpenAI,
+      expect.objectContaining({ url: gainsPost }),
       expect.objectContaining({ url: "https://x.com/thsottiaux/status/1000" }),
     ]))
     expect(get.mock.calls.filter(([key]) => key === "twitter")).toHaveLength(1)
@@ -191,14 +255,16 @@ describe("x source request budget", () => {
   it("retains the embedded Tibo fallback when its verified feed is unavailable", async () => {
     fetchMock.mockImplementation(async (url: string) => {
       if (url.includes("codex-reset.com")) throw Object.assign(new Error("unavailable"), { status: 503 })
+      if (url === gainsTimeline) return embedded("nolimitgains")
       return embedded(url.endsWith("thsottiaux") ? "thsottiaux" : "OpenAI")
     })
 
-    expect(await twitter({} as never)).toHaveLength(2)
+    expect(await twitter({} as never)).toHaveLength(3)
     expect(requestedUrls()).toEqual([
       "https://codex-reset.com/api/feed",
       "https://syndication.twitter.com/srv/timeline-profile/screen-name/thsottiaux",
       "https://syndication.twitter.com/srv/timeline-profile/screen-name/OpenAI",
+      gainsTimeline,
     ])
   })
 
@@ -206,12 +272,16 @@ describe("x source request budget", () => {
     fetchMock.mockImplementation(async (url: string) => {
       if (url.includes("codex-reset.com")) return tiboFeed(10)
       if (url.includes("publish.x.com")) throw Object.assign(new Error("rate limited"), { response: { status: 429 } })
+      if (url === gainsTimeline) return embedded("nolimitgains")
       expect(url).toContain("screen-name/OpenAI")
       return embedded()
     })
 
-    expect(await twitter({} as never)).toEqual([expect.objectContaining({ url: "https://x.com/OpenAI/status/2000" })])
-    expect(fetchMock).toHaveBeenCalledTimes(4)
+    expect(await twitter({} as never)).toEqual([
+      expect.objectContaining({ url: "https://x.com/OpenAI/status/2000" }),
+      expect.objectContaining({ url: gainsPost }),
+    ])
+    expect(fetchMock).toHaveBeenCalledTimes(5)
     expect(requestedUrls().filter(url => url.includes("publish.x.com"))).toHaveLength(2)
     expect(requestedUrls()).not.toContain("https://x.com/thsottiaux")
   })
@@ -223,14 +293,16 @@ describe("x source request budget", () => {
         if (url.includes("1000")) throw Object.assign(new Error("rate limited"), { status: 429 })
         return oEmbed(url)
       }
+      if (url === gainsTimeline) return embedded("nolimitgains")
       return embedded()
     })
 
     expect(await twitter({} as never)).toEqual(expect.arrayContaining([
       expect.objectContaining({ url: "https://x.com/thsottiaux/status/1001" }),
       expect.objectContaining({ url: "https://x.com/OpenAI/status/2000" }),
+      expect.objectContaining({ url: gainsPost }),
     ]))
-    expect(fetchMock).toHaveBeenCalledTimes(4)
+    expect(fetchMock).toHaveBeenCalledTimes(5)
   })
 
   it("does not extend the verification time budget when reducing concurrency", async () => {
@@ -242,11 +314,12 @@ describe("x source request budget", () => {
         now.mockReturnValue(13000)
         return oEmbed(url)
       }
+      if (url === gainsTimeline) return embedded("nolimitgains")
       return embedded()
     })
 
-    expect(await twitter({} as never)).toHaveLength(2)
+    expect(await twitter({} as never)).toHaveLength(3)
     expect(requestedUrls().filter(url => url.includes("publish.x.com"))).toHaveLength(1)
-    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(fetchMock).toHaveBeenCalledTimes(4)
   })
 })

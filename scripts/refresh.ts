@@ -1,5 +1,6 @@
 import process from "node:process"
 import sources from "../shared/sources.json"
+import { fixedXAccounts } from "../shared/twitter"
 
 const baseUrl = (process.env.NEWSNOW_REFRESH_URL || "https://newsnow-1nq.pages.dev").replace(/\/+$/, "")
 const configuredDelay = Number(process.env.REFRESH_DELAY_MS)
@@ -27,7 +28,7 @@ for (const [index, id] of sourceIds.entries()) {
     }
     const count = Array.isArray(payload.items) ? payload.items.length : 0
     const affectedAccounts = Array.isArray(payload.accountStatus)
-      ? payload.accountStatus.filter(account => account && account.status !== "success").map(account => account.handle === "OpenAI" ? "OpenAI 官方" : account.handle === "thsottiaux" ? "Tibo" : "未知账号")
+      ? payload.accountStatus.filter(account => account && account.status !== "success").map(account => fixedXAccounts.find(entry => entry.handle === account.handle)?.displayName ?? "未知账号")
       : []
     const partial = payload.partial === true || affectedAccounts.length > 0
     const translationIncomplete = payload.translationComplete === false

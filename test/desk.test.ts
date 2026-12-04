@@ -7,11 +7,20 @@ function article(sourceId: DeskArticle["sourceId"], id: string, url = "https://e
 }
 
 describe("information desk", () => {
+  it("identifies the missing X account in legacy feeds and accepts only its own post URLs", () => {
+    const items = ["thsottiaux", "OpenAI"].map((handle, i) => article("twitter", String(i), `https://x.com/${handle}/status/${i}`).item)
+    const unrelated = article("twitter", "2", "https://example.com/nolimitgains/status/2").item
+    expect(sourceWarning("twitter", [...items, unrelated])).toBe("@nolimitgains 暂未返回消息")
+    const third = article("twitter", "3", "https://x.com/NoLimitGains/status/3").item
+    expect(sourceWarning("twitter", [...items, third])).toBeUndefined()
+    expect(sourceWarning("twitter", items, 2000, [{ handle: "nolimitgains", status: "unavailable", issues: [] }])).toBe("@nolimitgains 暂未取得消息")
+  })
   it("warns about a cooling account even when its previous posts are retained", () => {
     const old = { ...article("twitter", "1").item, url: "https://x.com/OpenAI/status/1" }
     const warning = sourceWarning("twitter", [old], 2000, [{ handle: "OpenAI", status: "stale", updatedTime: 1000, nextRetryAt: 901000, issues: ["x-embed:http-429"] }])
     expect(warning).toContain("OpenAI 显示")
     expect(warning).toContain("采集的旧内容")
+    expect(warning).toContain("X 已限流")
     expect(warning).toContain("后可重试")
   })
   it("warns about a reachable but stale NHK feed without flagging current news", () => {

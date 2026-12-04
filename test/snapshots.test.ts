@@ -31,6 +31,7 @@ describe("client X account snapshot recovery", () => {
   const tibo = { id: "2", url: "https://x.com/thsottiaux/status/2", title: "今日消息", pubDate: now - 2000 }
   const openai = { id: "1", url: "https://x.com/OpenAI/status/1", title: "已翻译的公告", pubDate: now - 5000, extra: { hover: "原文：Official announcement\n来源：X 官方账号" } }
   const collected = now - 2 * 60 * 60_000
+  const gains = { id: "4", url: "https://x.com/nolimitgains/status/4", title: "已翻译的帖子", pubDate: now - 6000, extra: { hover: "原文：Original post\n来源：X 账号 @nolimitgains" } }
   const full: SourceResponse = { id: "twitter", status: "success", updatedTime: collected, items: [tibo, openai], accountStatus: [
     { handle: "OpenAI", status: "success", updatedTime: collected, issues: [] },
     { handle: "thsottiaux", status: "success", updatedTime: collected, issues: [] },
@@ -59,7 +60,26 @@ describe("client X account snapshot recovery", () => {
     expect(rememberSourceResponse(limited, limited).items).toContainEqual(openai)
     const replacement = { ...openai, url: "https://x.com/OpenAI/status/3", id: "3" }
     const recovered = rememberSourceResponse({ ...full, items: [tibo, replacement], updatedTime: now + 2, accountStatus: full.accountStatus!.map(entry => ({ ...entry, updatedTime: now })) }, partial)
-    expect(recovered).toMatchObject({ partial: false, items: [tibo, replacement] })
+    expect(recovered).toMatchObject({ partial: true, items: [tibo, replacement] })
+    expect(recovered.accountStatus).toContainEqual({ handle: "nolimitgains", status: "unavailable", issues: [] })
+    const complete = rememberSourceResponse({
+      ...recovered,
+      updatedTime: now + 3,
+      items: [tibo, replacement, gains],
+      accountStatus: [...full.accountStatus!.map(entry => ({ ...entry, updatedTime: now })), { handle: "nolimitgains", status: "success", updatedTime: now, issues: [] }],
+    }, recovered)
+    expect(complete).toMatchObject({ partial: false, items: [tibo, replacement, gains] })
+    expect(readSourceSnapshot("twitter")?.items).toEqual(complete.items)
+  })
+
+  it("keeps the third account's translation and retrieval time during a partial refresh", () => {
+    const old = { ...full, items: [...full.items, gains] }
+    const fresh = reconcileTwitterSnapshot({ ...full, updatedTime: now, items: [...full.items, { ...gains, title: "Original post" }] }, old, now)
+    expect(fresh.items).toContainEqual(gains)
+    expect(fresh.translationComplete).toBe(true)
+    const partial = reconcileTwitterSnapshot(limited, old, now)
+    expect(partial.accountStatus).toContainEqual({ handle: "nolimitgains", status: "stale", updatedTime: collected, issues: [] })
+    expect(partial.items).toContainEqual(gains)
   })
 
   it("keeps an existing Chinese title for the same post, including an out-of-order hydration", () => {

@@ -1,5 +1,6 @@
 import type { NewsItem, SourceAccountStatus, SourceID } from "@shared/types"
 import { sources } from "@shared/sources"
+import { fixedXAccounts, xPostHandle } from "@shared/twitter"
 
 export type DeskCategory = "all" | "world" | "tech" | "finance" | "weather" | "china" | "saved"
 export interface DeskArticle {
@@ -88,6 +89,11 @@ export function sourceKind(id: SourceID) {
   return "媒体报道"
 }
 
+function accountName(handle: SourceAccountStatus["handle"]) {
+  if (handle === "OpenAI") return handle
+  return fixedXAccounts.find(account => account.handle === handle)?.displayName ?? `@${handle}`
+}
+
 export function sourceWarning(id: SourceID, items: NewsItem[], now = Date.now(), accountStatus?: SourceAccountStatus[]) {
   if (id === "nhk" && items.length) {
     const newest = Math.max(...items.map(articleTime))
@@ -97,18 +103,20 @@ export function sourceWarning(id: SourceID, items: NewsItem[], now = Date.now(),
     const failed = accountStatus?.filter(entry => entry.status !== "success")
     if (failed?.length) {
       return failed.map((entry) => {
-        const name = entry.handle === "thsottiaux" ? "Tibo" : "OpenAI"
+        const name = accountName(entry.handle)
         const content = entry.status === "stale" && entry.updatedTime !== undefined
           ? `显示 ${new Date(entry.updatedTime).toLocaleString("zh-CN")} 采集的旧内容`
           : "暂未取得消息"
         const retry = entry.nextRetryAt && entry.nextRetryAt > now
           ? `，${new Date(entry.nextRetryAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })} 后可重试`
           : ""
-        return `${name} ${content}${retry}`
+        const limited = entry.issues?.some(issue => issue.endsWith(":http-429")) ? "，X 已限流" : ""
+        return `${name} ${content}${limited}${retry}`
       }).join("；")
     }
-    const missing = [["thsottiaux", "Tibo"], ["openai", "OpenAI"]].filter(([account]) => !items.some(item => item.url.toLowerCase().includes(`/${account}/status/`)))
-    if (missing.length) return `${missing.map(([, name]) => name).join("、")} 暂未返回消息`
+    const present = new Set(items.map(item => xPostHandle(item.url)))
+    const missing = fixedXAccounts.filter(({ handle }) => !present.has(handle))
+    if (missing.length) return `${missing.map(({ handle }) => accountName(handle)).join("、")} 暂未返回消息`
   }
   if (id === "weather" && items.some(item => String(item.id).endsWith("-unavailable"))) return "部分天气数据暂不可用"
   return undefined

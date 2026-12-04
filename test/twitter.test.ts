@@ -1,10 +1,25 @@
 import { describe, expect, it } from "vitest"
+import { limitXPosts, xPostHandle } from "../shared/twitter"
 import { fixedXAccounts, parseTiboFeedCandidates, parseXEmbeddedProfile, parseXOEmbedPost, parseXProfilePage } from "../server/sources/twitter"
 
 const tibo = fixedXAccounts[0]
 const openAI = fixedXAccounts[1]
 
 describe("fixed X accounts", () => {
+  it("keeps ten posts per account when all three timelines are full, without reordering", () => {
+    const posts = fixedXAccounts.flatMap(({ handle }, i) => Array.from({ length: 15 }, (_, j) => ({
+      id: i * 15 + j,
+      title: "测试消息",
+      url: `https://x.com/${handle}/status/${i * 15 + j}`,
+      pubDate: 100 - i * 15 - j,
+    })))
+    const selected = limitXPosts(posts)
+    expect(selected).toEqual(posts.filter(post => post.id % 15 < 10))
+    expect(selected).toHaveLength(30)
+    expect(xPostHandle("https://x.com/NoLimitGains/status/123")).toBe("nolimitgains")
+    expect(xPostHandle("https://example.org/nolimitgains/status/123")).toBeUndefined()
+  })
+
   it("accepts only the requested account from official X profile metadata", () => {
     const items = parseXProfilePage(`
       <article>

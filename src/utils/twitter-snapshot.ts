@@ -1,18 +1,16 @@
 import type { NewsItem, SourceAccountStatus, SourceResponse } from "@shared/types"
-import { reuseXPostTranslation } from "@shared/twitter"
+import { fixedXAccounts, limitXPosts, reuseXPostTranslation, xPostHandle } from "@shared/twitter"
 import { articleTime } from "./desk"
 
 export const twitterSnapshotRetention = 7 * 24 * 60 * 60_000
-const handles = ["thsottiaux", "OpenAI"] as const
 const chinese = /[\u3400-\u9FFF]/
 
 function accountItems(response: SourceResponse | undefined, handle: SourceAccountStatus["handle"], now: number) {
   const status = Array.isArray(response?.accountStatus) ? response.accountStatus.find(entry => entry?.handle === handle) : undefined
   const legacyTime = response && (!status || status.status === "success") ? new Date(response.updatedTime).getTime() : Number.NaN
   const updated = status?.updatedTime ?? legacyTime
-  const path = new RegExp(`^https://x\\.com/${handle}/status/\\d+$`, "i")
   const items = Number.isFinite(updated) && updated <= now + 60_000 && now - updated <= twitterSnapshotRetention
-    ? response?.items.filter(item => path.test(item.url)).slice(0, 15) ?? []
+    ? response?.items.filter(item => xPostHandle(item.url) === handle).slice(0, 15) ?? []
     : []
   return { items, status, updated }
 }
@@ -24,7 +22,7 @@ export function reconcileTwitterSnapshot(incoming: SourceResponse, previous?: So
     return reconcileTwitterSnapshot(previous, incoming, now)
   }
   const items: NewsItem[] = []
-  const accountStatus = handles.map((handle): SourceAccountStatus => {
+  const accountStatus = fixedXAccounts.map(({ handle }): SourceAccountStatus => {
     const current = accountItems(incoming, handle, now)
     const old = accountItems(previous, handle, now)
     const useOld = old.items.length > 0 && (!current.items.length || old.updated > current.updated)
@@ -42,11 +40,12 @@ export function reconcileTwitterSnapshot(incoming: SourceResponse, previous?: So
       issues: Array.isArray(status?.issues) ? status.issues.filter(issue => typeof issue === "string").slice(0, 8) : [],
     }
   })
+  const visible = limitXPosts(items.sort((a, b) => articleTime(b) - articleTime(a)))
   return {
     ...incoming,
-    items: items.sort((a, b) => articleTime(b) - articleTime(a)),
+    items: visible,
     accountStatus,
     partial: accountStatus.some(account => account.status !== "success"),
-    translationComplete: items.every(item => chinese.test(item.title) || !/[a-z]/i.test(item.title)),
+    translationComplete: visible.every(item => chinese.test(item.title) || !/[a-z]/i.test(item.title)),
   }
 }

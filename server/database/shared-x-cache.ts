@@ -1,5 +1,6 @@
 import type { NewsItem, SourceAccountStatus } from "@shared/types"
 import { CachedTranslationRepairInterval, ManualRefreshCooldown } from "@shared/consts"
+import { fixedXAccounts, xPostHandle } from "@shared/twitter"
 import type { CacheInfo, CacheRow } from "../types"
 import { parseAccountStatus } from "../utils/account-status"
 import { parseSourceRetryState } from "../utils/source-retry"
@@ -15,7 +16,7 @@ interface XDatabase {
   prepare: (sql: string) => { bind: (...params: (string | number)[]) => BoundQuery }
 }
 
-const sharedKeys = new Set(["twitter", "twitter-account:OpenAI", "twitter-account:thsottiaux", "translation-result:twitter", "translation-repair:twitter"])
+const sharedKeys = new Set(["twitter", ...fixedXAccounts.map(account => xAccountCacheKey(account.handle)), "translation-result:twitter", "translation-repair:twitter"])
 
 function decodeRow(row: CacheRow): CacheInfo {
   const data = JSON.parse(row.data)
@@ -24,7 +25,7 @@ function decodeRow(row: CacheRow): CacheInfo {
   return { id: row.id, updated: row.updated, items, accountStatus: parseAccountStatus(data.accountStatus) }
 }
 
-/** Only the two X accounts and their collection/translation metadata share D1. */
+/** Only the fixed X accounts and their collection/translation metadata share D1. */
 export class SharedXCache {
   constructor(private db: XDatabase) {}
 
@@ -83,18 +84,23 @@ export class SharedXCache {
         cache.items = overlay
       }
     }
-    // A partial aggregate can be older than an account recovered elsewhere.
-    for (const status of cache.accountStatus ?? []) {
-      if (status.status !== "unavailable") continue
-      const stored = await this.row(xAccountCacheKey(status.handle))
-      const previous = validXAccountContent(stored ? decodeRow(stored) : undefined, status.handle, Date.now())
+    // An aggregate may predate a new account or a recovery in another region.
+    const statuses = cache.accountStatus ??= []
+    for (const { handle } of fixedXAccounts) {
+      const status = statuses.find(entry => entry.handle === handle)
+      if (status ? status.status !== "unavailable" : cache.items.some(item => xPostHandle(item.url) === handle)) continue
+      const stored = await this.row(xAccountCacheKey(handle))
+      const previous = validXAccountContent(stored ? decodeRow(stored) : undefined, handle, Date.now())
       if (!previous) continue
       const urls = new Set(cache.items.map(item => item.url))
       cache.items = [...cache.items, ...previous.items.filter(item => !urls.has(item.url))]
         .sort((a, b) => Number(b.pubDate ?? 0) - Number(a.pubDate ?? 0))
-        .slice(0, 30)
-      status.status = "stale"
-      status.updatedTime = previous.updated
+      if (status) {
+        status.status = "stale"
+        status.updatedTime = previous.updated
+      } else {
+        statuses.push({ handle, status: "stale", updatedTime: previous.updated, issues: [] })
+      }
     }
     return retainXAccounts(cache)
   }

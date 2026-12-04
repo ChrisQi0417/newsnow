@@ -2,6 +2,7 @@ import type { FixedColumnID, SourceID, SourceResponse } from "@shared/types"
 import { useTitle } from "react-use"
 import { createPortal } from "react-dom"
 import { sources } from "@shared/sources"
+import { fixedXAccounts, xPostHandle } from "@shared/twitter"
 import { metadata } from "@shared/metadata"
 import { currentColumnIDAtom, currentSourcesAtom, focusSourcesAtom } from "~/atoms"
 import { deskLayoutAtom, readArticlesAtom, savedArticlesAtom } from "~/atoms/desk"
@@ -87,13 +88,13 @@ function SourcePanel({ ids, states, search, onOpen, refreshDisabled }: { ids: So
   const [account, setAccount] = useState("all")
   const [selectedId, setSelectedId] = useState(ids[0])
   const id = ids.includes(selectedId) ? selectedId : ids[0]
-  const isOpenAIAccount = id === "twitter" && account === "openai"
+  const selectedAccount = id === "twitter" ? fixedXAccounts.find(entry => entry.handle === account) : undefined
   const state = states[id]
   const { isFocused, toggleFocus } = useFocusWith(id)
   const { refresh } = useRefetch()
   const data = state?.data
   const warning = data && sourceWarning(id, data.items, Date.now(), data.accountStatus)
-  const items = (data?.items || []).map(item => ({ sourceId: id, item })).filter(article => matchesArticle(article, search)).filter(({ item }) => id !== "weather" || weatherTab === "all" || String(item.id).startsWith(weatherTab)).filter(({ item }) => id !== "twitter" || account === "all" || item.url.toLowerCase().includes(`/${account}/status/`))
+  const items = (data?.items || []).map(item => ({ sourceId: id, item })).filter(article => matchesArticle(article, search)).filter(({ item }) => id !== "weather" || weatherTab === "all" || String(item.id).startsWith(weatherTab)).filter(({ item }) => !selectedAccount || xPostHandle(item.url) === selectedAccount.handle)
   const isStale = data && Date.now() - new Date(data.updatedTime).getTime() > Math.max(sources[id].interval * 2, 15 * 60_000)
   if (search && data && !items.length) return null
   return (
@@ -152,7 +153,23 @@ function SourcePanel({ ids, states, search, onOpen, refreshDisabled }: { ids: So
       )}
       {id === "weather" && <div className="weather-tabs" aria-label="天气分类">{[["all", "概览"], ["weather-", "天气"], ["cyclone-", "台风"], ["earthquake-", "地震"]].map(([value, label]) => <button type="button" key={value} aria-pressed={weatherTab === value} onClick={() => setWeatherTab(value)}>{label}</button>)}</div>}
       {warning && <p className="source-warning">{warning}</p>}
-      {id === "twitter" && <div className="weather-tabs" aria-label="关注账号">{[["all", "全部"], ["thsottiaux", "Tibo"], ["openai", "OpenAI 官方"]].map(([value, label]) => <button type="button" key={value} aria-pressed={account === value} onClick={() => setAccount(value)}>{label}</button>)}</div>}
+      {id === "twitter" && (
+        <div className="weather-tabs account-tabs" aria-label="关注账号">
+          {[{ handle: "all", displayName: "全部" }, ...fixedXAccounts].map(({ handle, displayName }) => (
+            <button
+              type="button"
+              key={handle}
+              aria-pressed={account === handle}
+              onClick={() => {
+                setAccount(handle)
+                setExpanded(false)
+              }}
+            >
+              {displayName}
+            </button>
+          ))}
+        </div>
+      )}
       {items.length > 0
         ? <ol className="source-articles">{items.slice(0, expanded ? items.length : 5).map((article, index) => id === "markets" && article.item.extra?.quote ? <MarketRow key={articleKey(article)} article={article} onOpen={onOpen} /> : <ArticleRow key={articleKey(article)} article={article} onOpen={onOpen} rank={id === "github" ? index : undefined} />)}</ol>
         : state?.fetching || !state
@@ -164,10 +181,10 @@ function SourcePanel({ ids, states, search, onOpen, refreshDisabled }: { ids: So
                 <span />
               </div>
             )
-          : <div className="panel-empty">{state?.error ? "暂未取得内容，请稍后重试。" : search ? "没有匹配的消息" : "来源暂未返回消息"}</div>}
+          : <div className="panel-empty">{selectedAccount ? "暂无可显示的帖子，可从下方链接查看账号主页。" : state?.error ? "暂未取得内容，请稍后重试。" : search ? "没有匹配的消息" : "来源暂未返回消息"}</div>}
       <footer className="source-footer">
-        <a href={isOpenAIAccount ? "https://x.com/OpenAI" : sources[id].home} target="_blank" rel="noopener noreferrer">
-          {isOpenAIAccount ? "查看 OpenAI 官方账号" : "来源网站"}
+        <a href={selectedAccount ? `https://x.com/${selectedAccount.handle}` : sources[id].home} target="_blank" rel="noopener noreferrer">
+          {selectedAccount ? `查看 ${selectedAccount.displayName} 主页` : "来源网站"}
           <DeskIcon name="i-ph:arrow-up-right" />
         </a>
         {items.length > 5 && (

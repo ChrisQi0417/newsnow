@@ -1,18 +1,16 @@
 import process from "node:process"
 import { load } from "cheerio"
 import type { NewsItem } from "@shared/types"
-import { reuseXPostTranslation } from "@shared/twitter"
+import { fixedXAccounts, limitXPosts, reuseXPostTranslation } from "@shared/twitter"
+import type { XAccount } from "@shared/twitter"
 import { translateNewsItemsToChinese } from "../utils/translate"
 import { getCacheTable } from "../database/cache"
 import { SourceUnavailableError, sourceFailure } from "../utils/source-failure"
 import { loadXAccount } from "../utils/twitter-account-cache"
 import type { XAccountFetchResult } from "../utils/twitter-account-cache"
 
-export interface XAccount {
-  displayName: string
-  handle: "OpenAI" | "thsottiaux"
-  info: string
-}
+export { fixedXAccounts }
+export type { XAccount }
 
 interface EmbeddedTweet {
   created_at?: string
@@ -77,19 +75,6 @@ interface XTimeline {
   }[]
   includes?: { users?: { id?: string, username?: string }[] }
 }
-
-export const fixedXAccounts: readonly XAccount[] = [
-  {
-    displayName: "Tibo",
-    handle: "thsottiaux",
-    info: "Tibo @thsottiaux",
-  },
-  {
-    displayName: "OpenAI 官方",
-    handle: "OpenAI",
-    info: "OpenAI 官方 @OpenAI",
-  },
-]
 
 const browserHeaders = {
   "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -162,7 +147,7 @@ function createXPost(account: XAccount, title: string, url: string, pubDate?: nu
     pubDate,
     extra: {
       info: account.info,
-      hover: `来源：X 官方账号 ${account.displayName}（@${account.handle}）`,
+      hover: `来源：X 账号 ${account.info}`,
     },
   }
 }
@@ -421,7 +406,7 @@ export default defineSource(async (event) => {
   }
 
   if (event?.context) event.context.newsnowAccountStatus = results.map(result => result.status)
-  const items = curateFixedXPosts(results.flatMap(result => result.items), 30)
+  const items = limitXPosts(curateFixedXPosts(results.flatMap(result => result.items), Infinity))
   if (!items.length) throw new SourceUnavailableError(results.flatMap(result => result.status.issues))
   const previous = await loadLegacyContent()
   const translations = new Map(previous?.items.map(item => [item.url, item]))

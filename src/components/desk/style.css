@@ -177,6 +177,7 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 .market-row .article-meta { grid-column: 1 / -1; margin-top: 2px; }
 .source-panel .market-row .article-meta > span:first-child { display: inline; }
 .weather-tabs { display: flex; gap: 4px; padding: 3px 16px 12px; }
+.account-tabs { flex-wrap: wrap; }
 .weather-tabs button { font-size: 11px; padding: 5px 8px; color: var(--desk-muted); border-bottom: 2px solid transparent; }
 .weather-tabs button[aria-pressed="true"] { color: var(--desk-ink); border-color: var(--desk-ok); }
 .source-category-tabs { display: flex; gap: 4px; padding: 3px 12px 10px; overflow-x: auto; scrollbar-width: none; border-bottom: 1px solid var(--desk-line); }
