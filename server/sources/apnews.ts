@@ -59,7 +59,7 @@ interface APBlueskyEntry {
   }
 }
 
-const businessTopic = /\b(?:wall street|S&P 500|nasdaq|dow jones|stock markets?|stocks?|share prices?|earnings|profits?|revenues?|quarterly sales|layoffs?|bankruptc\w*|antitrust|mergers?|acquisitions?|trade tariffs?|trade deficit|global trade|interest rates?|mortgage rates?|central banks?|federal reserve|rate (?:hikes?|cuts?)|inflation|consumer prices?|unemployment|jobs report|oil prices?|broadcast rights|streaming rights|export compliance|credit card debt|(?:products?|vehicles?|cars?|blenders?|trucks?|batteries|toys?) (?:are )?recalled)\b/i
+const businessTopic = /\b(?:wall street|S&P 500|nasdaq|dow jones|stock markets?|stocks?|share prices?|earnings|profits?|revenues?|quarterly sales|layoffs?|bankruptc\w*|antitrust|mergers?|acquisitions?|trade tariffs?|trade deficit|global trade|interest rates?|mortgage rates?|central banks?|federal reserve|rate (?:hikes?|cuts?)|inflation|consumer prices?|unemployment (?:rates?|claims|figures|rises|falls|drops)|jobless claims|jobs report|oil prices?|broadcast rights|streaming rights|export compliance|credit card debt|(?:products?|vehicles?|cars?|blenders?|trucks?|batteries|toys?) (?:are )?recalled)\b/i
 
 export function parseAPWorldBluesky(data: unknown, now = Date.now()): NewsItem[] {
   return selectAPPosts(data, "world", now)

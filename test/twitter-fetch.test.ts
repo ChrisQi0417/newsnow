@@ -77,9 +77,11 @@ describe("x source request budget", () => {
 
   it("checks published links independently on the next cycle, leaving timeline cooldowns intact across manual refresh", async () => {
     const now = Date.parse("2026-12-12T00:00:00Z")
-    vi.spyOn(Date, "now").mockReturnValue(now)
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now)
     const first = "https://x.com/OpenAI/status/2131466959531442389"
     const second = "https://x.com/nolimitgains/status/2131020280898134505"
+    let openLink = first
+    let gainsLink = second
     const previous = { id: "twitter", items: [], updated: now - 1800_000, accountStatus: [
       { handle: "OpenAI", status: "unavailable", issues: ["x-openai-embed:http-429"], nextRetryAt: now + 3600_000 },
       { handle: "nolimitgains", status: "unavailable", issues: ["x-timeline:http-429"], nextRetryAt: now + 3600_000 },
@@ -93,12 +95,12 @@ describe("x source request budget", () => {
     fetchMock.mockImplementation(async (input: string) => {
       const url = new URL(input)
       if (url.hostname === "codex-reset.com") return tiboFeed()
-      if (url.hostname === "www.techmeme.com") return first
-      if (url.hostname === "offmedian.com") return `${second} https://x.com/nolimitgains/status/2130708744694632482`
+      if (url.hostname === "www.techmeme.com") return openLink
+      if (url.hostname === "offmedian.com") return `${gainsLink} https://x.com/nolimitgains/status/2130708744694632482`
       if (url.hostname !== "publish.x.com") throw new Error("Unexpected timeline call")
       const target = url.searchParams.get("url")!
       if (target.includes("thsottiaux")) return oEmbed(input)
-      const author = target === first ? "OpenAI" : "NoLimitGains"
+      const author = target === openLink ? "OpenAI" : "NoLimitGains"
       return {
         author_url: `https://x.com/${author}`,
         provider_name: "X",
@@ -112,9 +114,21 @@ describe("x source request budget", () => {
     expect(requestedUrls().some(url => url.includes("timeline-profile") || url.includes("api.x.com"))).toBe(false)
     expect(clearRetry.mock.calls.map(([key]) => key)).toEqual(["twitter-account:thsottiaux", "twitter-citations:OpenAI", "twitter-citations:nolimitgains"])
     expect(event.context.newsnowAccountStatus).toEqual(fixedXAccounts.map(account => expect.objectContaining({ handle: account.handle, status: "success" })))
+    Object.assign(previous, { updated: now, items, accountStatus: event.context.newsnowAccountStatus })
     fetchMock.mockClear()
     await twitter({ context: { newsnowManualRefresh: true } } as never)
     expect(fetchMock).not.toHaveBeenCalled()
+    clock.mockReturnValue(now + 119 * 60_000)
+    await twitter({ context: { newsnowManualRefresh: true } } as never)
+    expect(requestedUrls().every(url => url.includes("codex-reset") || url.includes("thsottiaux"))).toBe(true)
+    fetchMock.mockClear()
+    clock.mockReturnValue(now + 121 * 60_000)
+    const postId = (time: number) => String(BigInt(time - 1288834974657) << BigInt(22))
+    openLink = `https://x.com/OpenAI/status/${postId(now + 90 * 60_000)}`
+    gainsLink = `https://x.com/nolimitgains/status/${postId(now + 60 * 60_000)}`
+    const updated = await twitter(event as never)
+    expect(updated.map(item => item.url)).toEqual([openLink, gainsLink, first, second, "https://x.com/thsottiaux/status/1000"])
+    expect(requestedUrls().some(url => url.includes("timeline-profile") || url.includes("api.x.com"))).toBe(false)
   })
 
   it("keeps verified Tibo posts and uses at most two verifications concurrently without redundant fallbacks", async () => {

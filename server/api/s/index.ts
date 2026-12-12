@@ -68,9 +68,8 @@ async function refreshSource(id: SourceID, event: H3Event, cacheTable: Awaited<R
     if (id !== "weather") await clearSourceRetry(sourceRetryKey(id), cacheTable, startedAt)
     if (cacheTable && id !== "weather") {
       try {
-        if (id === "twitter") await cacheTable.set(id, readable.items, accountStatus, result.updated)
-        else if (accountStatus) await cacheTable.set(id, readable.items, accountStatus)
-        else await cacheTable.set(id, readable.items)
+        // Response, cache and any translated overlay must identify the same collection.
+        await cacheTable.set(id, readable.items, accountStatus, result.updated)
         forgetSourceSuccess(id)
       } catch {
         // A persistence outage must not discard successfully collected content.

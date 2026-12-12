@@ -104,7 +104,7 @@ describe("desk cache transparency", () => {
     })
     const refreshed = await handler(event)
     expect(refreshed).toMatchObject({ partial: true, accountStatus })
-    expect(mocks.set).toHaveBeenCalledWith("reuters", expect.any(Array), accountStatus)
+    expect(mocks.set).toHaveBeenCalledWith("reuters", expect.any(Array), accountStatus, refreshed.updatedTime)
     mocks.get.mockResolvedValue({ id: "reuters", items: refreshed.items, updated: refreshed.updatedTime, accountStatus })
     mocks.getEntire.mockResolvedValue([{ id: "reuters", items: refreshed.items, updated: refreshed.updatedTime, accountStatus }])
     expect(await handler(event)).toMatchObject({ partial: true, accountStatus })
@@ -148,7 +148,7 @@ describe("desk cache transparency", () => {
     const result = await handler(event)
     expect(result.status).toBe("success")
     expect(result.refreshError).toBeUndefined()
-    expect(mocks.set).toHaveBeenCalledWith("reuters", [{ ...items[0], title: "中文：Previously retrieved news" }])
+    expect(mocks.set).toHaveBeenCalledWith("reuters", [{ ...items[0], title: "中文：Previously retrieved news" }], undefined, result.updatedTime)
   })
   it("exposes only structured upstream failures alongside unchanged cached news", async () => {
     mocks.query.latest = "true"
