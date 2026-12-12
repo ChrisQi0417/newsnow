@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest"
 import { EdgeCache } from "../server/database/cache"
 import { SharedXCache } from "../server/database/shared-x-cache"
 import { loadXAccount, resetXAccountMemory } from "../server/utils/twitter-account-cache"
+import { xRateLimitDeadline, xRequestGuard } from "../server/utils/twitter-rate-limit"
 import type { NewsItem } from "../shared/types"
 
 const require = createRequire(import.meta.url)
@@ -68,6 +69,29 @@ it("retains a successful account across independent regions and shares its 429 c
   resetXAccountMemory()
   expect(await loadXAccount("OpenAI", first, blocked, true)).toEqual(stale)
   expect(blocked).toHaveBeenCalledOnce()
+})
+
+it("shares a long X reset deadline across regions without blocking other endpoints", async () => {
+  const db = sharedDatabase()
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now)
+  const reset = now + 8 * 60 * minute
+  const headers = new Headers({ "retry-after": "3600", "x-rate-limit-reset": String(reset / 1000) })
+  expect(xRateLimitDeadline(new Headers({ "retry-after": new Date(reset).toUTCString() }), now)).toBe(reset)
+  expect(xRateLimitDeadline(new Headers({ "retry-after": "invalid" }), now)).toBe(now)
+  const fail = vi.fn(async () => {
+    throw Object.assign(new Error("limited"), { response: { status: 429, headers } })
+  })
+  await expect(xRequestGuard(region(db))("timeline", "x-openai-embed", fail)).rejects.toMatchObject({ nextRetryAt: reset })
+  resetXAccountMemory()
+  clock.mockReturnValue(reset - 1)
+  const attempt = vi.fn(async () => "ok")
+  const guard = xRequestGuard(region(db))
+  await expect(guard("timeline", "x-nolimitgains-embed", attempt)).rejects.toMatchObject({ issues: ["x-timeline:http-429"], nextRetryAt: reset })
+  expect(attempt).not.toHaveBeenCalled()
+  expect(await guard("publish", "x-thsottiaux-publish", attempt)).toBe("ok")
+  clock.mockReturnValue(reset)
+  expect(await guard("timeline", "x-nolimitgains-embed", attempt)).toBe("ok")
+  expect(attempt).toHaveBeenCalledTimes(2)
 })
 
 it("allows only one region to collect within the one-minute lease", async () => {

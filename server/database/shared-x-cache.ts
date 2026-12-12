@@ -5,7 +5,8 @@ import type { CacheInfo, CacheRow } from "../types"
 import { parseAccountStatus } from "../utils/account-status"
 import { parseSourceRetryState } from "../utils/source-retry"
 import type { SourceRetryState } from "../utils/source-retry"
-import { retainXAccounts, validXAccountContent, xAccountCacheKey } from "../utils/twitter-account-cache"
+import { retainXAccounts, validXAccountContent, xAccountCacheKey, xCitationRetryKey } from "../utils/twitter-account-cache"
+import { xLimitKeys } from "../utils/twitter-rate-limit"
 
 interface BoundQuery {
   first: <T>() => Promise<T | null>
@@ -16,7 +17,13 @@ interface XDatabase {
   prepare: (sql: string) => { bind: (...params: (string | number)[]) => BoundQuery }
 }
 
-const sharedKeys = new Set(["twitter", ...fixedXAccounts.map(account => xAccountCacheKey(account.handle)), "translation-result:twitter", "translation-repair:twitter"])
+const sharedKeys = new Set([
+  "twitter",
+  "translation-result:twitter",
+  "translation-repair:twitter",
+  ...fixedXAccounts.flatMap(({ handle }) => [xAccountCacheKey(handle), xCitationRetryKey(handle)]),
+  ...Object.values(xLimitKeys),
+])
 
 function decodeRow(row: CacheRow): CacheInfo {
   const data = JSON.parse(row.data)

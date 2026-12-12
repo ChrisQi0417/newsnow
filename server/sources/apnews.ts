@@ -59,7 +59,17 @@ interface APBlueskyEntry {
   }
 }
 
+const businessTopic = /\b(?:wall street|S&P 500|nasdaq|dow jones|stock markets?|stocks?|share prices?|earnings|profits?|revenues?|quarterly sales|layoffs?|bankruptc\w*|antitrust|mergers?|acquisitions?|trade tariffs?|trade deficit|global trade|interest rates?|mortgage rates?|central banks?|federal reserve|rate (?:hikes?|cuts?)|inflation|consumer prices?|unemployment|jobs report|oil prices?|broadcast rights|streaming rights|export compliance|credit card debt|(?:products?|vehicles?|cars?|blenders?|trucks?|batteries|toys?) (?:are )?recalled)\b/i
+
 export function parseAPWorldBluesky(data: unknown, now = Date.now()): NewsItem[] {
+  return selectAPPosts(data, "world", now)
+}
+
+export function parseAPBusinessBluesky(data: unknown, now = Date.now()): NewsItem[] {
+  return selectAPPosts(data, "business", now)
+}
+
+function selectAPPosts(data: unknown, section: "world" | "business", now: number): NewsItem[] {
   const feed = (data as { feed?: APBlueskyEntry[] } | null)?.feed
   if (!Array.isArray(feed)) return []
   const seen = new Set<string>()
@@ -78,13 +88,18 @@ export function parseAPWorldBluesky(data: unknown, now = Date.now()): NewsItem[]
     }
     if (link.protocol !== "https:" || link.port || link.username || link.password || !["apnews.com", "bit.ly"].includes(link.hostname)) return []
     const text = `${title} ${item.title} ${typeof card.description === "string" ? card.description : ""}`
-    if (nonWorldTopic.test(text)) return []
-    const worldSection = link.hostname === "apnews.com" && /^\/(?:hub\/)?world-news\/?$/.test(link.pathname)
-    if (!worldSection && !(internationalPlace.test(text) && internationalEvent.test(text))) return []
+    if (section === "world") {
+      if (nonWorldTopic.test(text)) return []
+      const worldSection = link.hostname === "apnews.com" && /^\/(?:hub\/)?world-news\/?$/.test(link.pathname)
+      if (!worldSection && !(internationalPlace.test(text) && internationalEvent.test(text))) return []
+    } else if (!businessTopic.test(title) || Number(item.pubDate) < now - 7 * 24 * 60 * 60_000) {
+      return []
+    }
+    const label = section === "world" ? "国际" : "商业"
     seen.add(String(item.id))
     return [{ ...item, title, extra: {
-      info: "美联社官方 · 国际筛选",
-      hover: "来源：美联社官方 Bluesky 账号 apnews.com；依据原帖标题与摘要筛选国际议题，非官网国际栏目排序；发布时间为原帖时间。",
+      info: `美联社官方 · ${label}筛选`,
+      hover: `来源：美联社官方 Bluesky 账号 apnews.com。依据原帖筛选${label}议题，非官网${label}栏目排序。发布时间为原帖时间。`,
     } }]
   }).sort((a, b) => Number(b.pubDate) - Number(a.pubDate))
   const titles = new Set<string>()
@@ -235,19 +250,23 @@ function defineAPNewsSource(url: string) {
   return defineSource(async () => {
     const issues: string[] = []
     const isWorld = url === routes["apnews-world"]
-    if (url === routes["apnews-top"] || isWorld) {
+    const isBusiness = url === routes["apnews-business"]
+    if (url === routes["apnews-top"] || isWorld || isBusiness) {
+      const stage = isWorld ? "ap-world-public" : isBusiness ? "ap-business-public" : "ap-public"
       try {
-        const data = await myFetch<unknown>(officialBlueskyFeedUrl(apPublisher.handle), { retry: 0, timeout: 4500 })
-        const items = isWorld ? parseAPWorldBluesky(data) : parseOfficialBluesky(data, apPublisher)
+        const feed = new URL(officialBlueskyFeedUrl(apPublisher.handle))
+        if (isBusiness) feed.searchParams.set("limit", "100")
+        const data = await myFetch<unknown>(feed.href, { retry: 0, timeout: 4500 })
+        const items = isWorld ? parseAPWorldBluesky(data) : isBusiness ? parseAPBusinessBluesky(data) : parseOfficialBluesky(data, apPublisher)
         if (items.length) return translateNewsItemsToChinese(items, `apnews:${url}`)
-        issues.push(sourceFailure(isWorld ? "ap-world-public" : "ap-public"))
+        issues.push(sourceFailure(stage))
       } catch (error) {
-        issues.push(sourceFailure(isWorld ? "ap-world-public" : "ap-public", error))
+        issues.push(sourceFailure(stage, error))
       }
     }
     let pageResult: PromiseSettledResult<string>
     let sitemapResult: PromiseSettledResult<string> | undefined
-    if (isWorld) {
+    if (isWorld || isBusiness) {
       [pageResult] = await Promise.allSettled([
         myFetch<string, "text">(url, { responseType: "text", timeout: 8000, retry: 0 }),
       ])
@@ -266,7 +285,7 @@ function defineAPNewsSource(url: string) {
     } catch (error) {
       issues.push(sourceFailure("ap-page", error))
     }
-    if (isWorld && pageItems.some(item => !item.pubDate)) {
+    if ((isWorld || isBusiness) && pageItems.some(item => !item.pubDate)) {
       [sitemapResult] = await Promise.allSettled([
         myFetch<string, "text">(newsSitemapUrl, { responseType: "text", timeout: 8000, retry: 0 }),
       ])

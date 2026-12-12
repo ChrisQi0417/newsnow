@@ -5,6 +5,7 @@ import type { CacheInfo } from "../types"
 import { SourceUnavailableError, sourceFailure } from "./source-failure"
 import { SourceRetryBaseDelay, SourceRetryMaxDelay, parseSourceRetryState, safeSourceIssues } from "./source-retry"
 import type { SourceRetryState } from "./source-retry"
+import { XRateLimitError, resetXLimits } from "./twitter-rate-limit"
 
 export type CachedXHandle = SourceAccountStatus["handle"]
 export type XAccountStatus = SourceAccountStatus
@@ -22,6 +23,7 @@ export interface XAccountStore {
 export interface XAccountFetchResult {
   items: NewsItem[]
   issues?: string[]
+  nextRetryAt?: number
 }
 interface AccountResult {
   items: NewsItem[]
@@ -32,6 +34,7 @@ interface AccountMemory {
   contentPersisted?: boolean
   retry?: SourceRetryState
   retryPersisted?: boolean
+  retryKey?: string
 }
 
 const interval = 30 * 60_000
@@ -40,6 +43,7 @@ const retention = 7 * 24 * 60 * 60_000
 const memory = new Map<CachedXHandle, AccountMemory>()
 const pending = new Map<CachedXHandle, Promise<AccountResult>>()
 export const xAccountCacheKey = (handle: CachedXHandle) => `twitter-account:${handle}`
+export const xCitationRetryKey = (handle: CachedXHandle) => `twitter-citations:${handle}`
 
 export function validXAccountContent(value: AccountContent | undefined, handle: CachedXHandle, now: number): AccountContent | undefined {
   if (!value || !Number.isFinite(value.updated) || value.updated < now - retention || value.updated > now + 60_000 || !Array.isArray(value.items)) return
@@ -71,6 +75,7 @@ export function retainXAccounts(cache: CacheInfo, now = Date.now()): CacheInfo |
 }
 
 export function resetXAccountMemory() {
+  resetXLimits()
   memory.clear()
   pending.clear()
 }
@@ -91,6 +96,7 @@ export async function loadXAccount(
   force = false,
   loadLegacyContent?: () => Promise<AccountContent | undefined>,
   minimumInterval = interval,
+  retryKey = xAccountCacheKey(handle),
 ): Promise<AccountResult> {
   const inFlight = pending.get(handle)
   if (inFlight) return inFlight
@@ -107,6 +113,12 @@ export async function loadXAccount(
     const now = Date.now()
     const state = memory.get(handle) ?? {}
     memory.set(handle, state)
+    // Profile and published-link retries share content but have separate clocks.
+    if (state.retryKey !== retryKey) {
+      state.retryKey = retryKey
+      state.retry = undefined
+      state.retryPersisted = false
+    }
     let content = validXAccountContent(state.content, handle, now)
     try {
       const persisted = validXAccountContent(await store?.get(key), handle, now)
@@ -125,7 +137,7 @@ export async function loadXAccount(
     let retry = state.retry
     if (store?.getRetry) {
       try {
-        const persisted = parseSourceRetryState(await store.getRetry(key))
+        const persisted = parseSourceRetryState(await store.getRetry(retryKey))
         if (persisted && (!retry || persisted.lastAttemptAt >= retry.lastAttemptAt)) {
           retry = persisted
           state.retryPersisted = true
@@ -136,7 +148,7 @@ export async function loadXAccount(
       } catch { /* Retain instance cooldown while persistence is unavailable. */ }
     }
     // A successful content write can outlive a failed deletion of an older retry.
-    if (content && retry && content.updated > retry.lastAttemptAt) retry = undefined
+    if (content && retry && content.updated > retry.lastAttemptAt && now >= retry.nextRetryAt) retry = undefined
     state.retry = retry
     if (retry && now < retry.nextRetryAt) return result(retry)
     if (!retry && content && now - content.updated < (force ? ManualRefreshCooldown : minimumInterval)) return result()
@@ -146,18 +158,24 @@ export async function loadXAccount(
       const fresh = validXAccountContent({ items: fetched.items, updated: now }, handle, Date.now())
       if (!fresh) throw new SourceUnavailableError([sourceFailure(`x-${handle.toLowerCase()}`)])
       const issues = safeSourceIssues(fetched.issues)
+      // A link can rotate off a front page while it is still newer than other
+      // citations. Preserve recent verified posts without extending their dates.
+      if (retryKey === xCitationRetryKey(handle) && content && !issues.length) {
+        fresh.items = mergeAccountItems(fresh.items, content.items.filter(item => Number(item.pubDate) >= now - retention))
+      }
       content = issues.length && content
         ? { items: mergeAccountItems(fresh.items, content.items), updated: content.updated }
         : fresh
       await persistContent()
-      if (issues.length) return await failed(issues)
+      if (issues.length) return await failed(issues, fetched.nextRetryAt)
       state.retry = undefined
       state.retryPersisted = false
       try {
-        await store?.clearRetry?.(key, now)
+        await store?.clearRetry?.(retryKey, now)
       } catch { /* Newer content suppresses a stale persisted retry. */ }
       return result()
     } catch (error) {
+      if (error instanceof XRateLimitError) return failed(error.issues, error.nextRetryAt)
       return failed(error instanceof SourceUnavailableError ? error.issues : [sourceFailure(`x-${handle.toLowerCase()}`, error)])
     }
 
@@ -185,20 +203,20 @@ export async function loadXAccount(
       }
     }
 
-    async function failed(issues: string[]): Promise<AccountResult> {
+    async function failed(issues: string[], minimumRetryAt = 0): Promise<AccountResult> {
       const failures = Math.min(6, (retry?.failures ?? 0) + 1)
       const lastAttemptAt = Date.now()
       const failure: SourceRetryState = {
         failures,
         lastAttemptAt,
-        nextRetryAt: lastAttemptAt + Math.min(SourceRetryMaxDelay, SourceRetryBaseDelay * 2 ** (failures - 1)),
+        nextRetryAt: Math.max(minimumRetryAt, lastAttemptAt + Math.min(SourceRetryMaxDelay, SourceRetryBaseDelay * 2 ** (failures - 1))),
         issues: safeSourceIssues(issues),
       }
       state.retry = failure
       state.retryPersisted = false
       try {
         if (store?.setRetry) {
-          await store.setRetry(key, failure, now)
+          await store.setRetry(retryKey, failure, now)
           state.retryPersisted = true
         }
       } catch { /* Keep local failure protection when storage is unavailable. */ }

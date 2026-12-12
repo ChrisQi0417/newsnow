@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import twitter from "../server/sources/twitter"
+import twitter, { citedXPosts, fixedXAccounts } from "../server/sources/twitter"
 import { resetXAccountMemory } from "../server/utils/twitter-account-cache"
 
 const { fetchMock, cacheMock } = vi.hoisted(() => ({ fetchMock: vi.fn(), cacheMock: vi.fn() }))
@@ -56,6 +56,67 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks())
 
 describe("x source request budget", () => {
+  it("accepts only recent, unique links to the requested account and never takes report text as content", () => {
+    const now = Date.parse("2026-12-12T00:00:00Z")
+    const url = "https://x.com/NoLimitGains/status/2131020280898134505"
+    const links = [
+      url,
+      url.toLowerCase(),
+      url.replace("NoLimitGains", "OpenAI"),
+      url.replace("x.com", "x.com.invalid"),
+      url.replace("2131020280898134505", "2128399798982136167"),
+      url.replace("2131020280898134505", "3131020280898134505"),
+      `${url}123`,
+      "https://x.com/NoLimitGains/status/2130599841050808761",
+    ]
+    const items = citedXPosts(links.join(" misleading story "), fixedXAccounts[2], now)
+    expect(items.map(item => item.url)).toEqual([url.toLowerCase(), links.at(-1)!.toLowerCase()])
+    expect(items[0].pubDate).toBe(Date.parse("2026-12-10T13:36:42.065Z"))
+    expect(items.every(item => !item.title)).toBe(true)
+  })
+
+  it("checks published links independently on the next cycle, leaving timeline cooldowns intact across manual refresh", async () => {
+    const now = Date.parse("2026-12-12T00:00:00Z")
+    vi.spyOn(Date, "now").mockReturnValue(now)
+    const first = "https://x.com/OpenAI/status/2131466959531442389"
+    const second = "https://x.com/nolimitgains/status/2131020280898134505"
+    const previous = { id: "twitter", items: [], updated: now - 1800_000, accountStatus: [
+      { handle: "OpenAI", status: "unavailable", issues: ["x-openai-embed:http-429"], nextRetryAt: now + 3600_000 },
+      { handle: "nolimitgains", status: "unavailable", issues: ["x-timeline:http-429"], nextRetryAt: now + 3600_000 },
+    ] }
+    const clearRetry = vi.fn()
+    cacheMock.mockResolvedValue({
+      get: async (key: string) => key === "twitter" ? previous : undefined,
+      set: vi.fn(),
+      clearRetry,
+    })
+    fetchMock.mockImplementation(async (input: string) => {
+      const url = new URL(input)
+      if (url.hostname === "codex-reset.com") return tiboFeed()
+      if (url.hostname === "www.techmeme.com") return first
+      if (url.hostname === "offmedian.com") return `${second} https://x.com/nolimitgains/status/2130708744694632482`
+      if (url.hostname !== "publish.x.com") throw new Error("Unexpected timeline call")
+      const target = url.searchParams.get("url")!
+      if (target.includes("thsottiaux")) return oEmbed(input)
+      const author = target === first ? "OpenAI" : "NoLimitGains"
+      return {
+        author_url: `https://x.com/${author}`,
+        provider_name: "X",
+        html: `<blockquote class="twitter-tweet"><p>${target.endsWith("2482") ? "https://t.co/example" : "Verified content"}</p><a href="${target}">date</a></blockquote>`,
+      }
+    })
+    const event = { context: {} as Record<string, unknown> }
+    const items = await twitter(event as never)
+    expect(items.map(item => item.url)).toEqual([first, second, "https://x.com/thsottiaux/status/1000"])
+    expect(items[1]).toMatchObject({ title: "Verified content", extra: { info: expect.stringContaining("单帖核验") } })
+    expect(requestedUrls().some(url => url.includes("timeline-profile") || url.includes("api.x.com"))).toBe(false)
+    expect(clearRetry.mock.calls.map(([key]) => key)).toEqual(["twitter-account:thsottiaux", "twitter-citations:OpenAI", "twitter-citations:nolimitgains"])
+    expect(event.context.newsnowAccountStatus).toEqual(fixedXAccounts.map(account => expect.objectContaining({ handle: account.handle, status: "success" })))
+    fetchMock.mockClear()
+    await twitter({ context: { newsnowManualRefresh: true } } as never)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
   it("keeps verified Tibo posts and uses at most two verifications concurrently without redundant fallbacks", async () => {
     let active = 0
     let maximum = 0
@@ -83,13 +144,17 @@ describe("x source request budget", () => {
     expect(requestedUrls().some(url => url.startsWith("https://x.com/"))).toBe(false)
   })
 
-  it("stops OpenAI requests on HTTP 429 and preserves available Tibo and nolimitgains content", async () => {
+  it("stops the entire public timeline on HTTP 429 and retains the other account's last posts", async () => {
+    const updated = Date.now() - 31 * 60_000
+    cacheMock.mockResolvedValue({
+      get: async (key: string) => key === "twitter-account:nolimitgains" ? { items: [{ id: gainsPost, title: "已有中文帖子", url: gainsPost, pubDate: Date.parse("2026-10-21T09:00:00Z") }], updated } : undefined,
+    })
     fetchMock.mockImplementation(async (url: string) => {
       const target = new URL(url)
       if (target.hostname === "codex-reset.com") return tiboFeed()
       if (target.hostname === "publish.x.com") return oEmbed(url)
       if (url === gainsTimeline) return embedded("nolimitgains")
-      throw Object.assign(new Error("Rate limit exceeded"), { statusCode: 429 })
+      throw Object.assign(new Error("Rate limit exceeded"), { statusCode: 429, response: { headers: new Headers({ "retry-after": "7200" }) } })
     })
 
     const event = { context: {} as Record<string, unknown> }
@@ -97,14 +162,18 @@ describe("x source request budget", () => {
       expect.objectContaining({ url: "https://x.com/thsottiaux/status/1000" }),
       expect.objectContaining({ url: gainsPost }),
     ])
-    expect(fetchMock).toHaveBeenCalledTimes(4)
-    expect(requestedUrls().at(-2)).toContain("timeline-profile/screen-name/OpenAI")
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(requestedUrls().at(-1)).toContain("timeline-profile/screen-name/OpenAI")
+    expect(requestedUrls()).not.toContain(gainsTimeline)
     expect(requestedUrls()).not.toContain("https://x.com/OpenAI")
     expect(event.context.newsnowAccountStatus).toEqual([
       expect.objectContaining({ handle: "thsottiaux", status: "success", issues: [] }),
       expect.objectContaining({ handle: "OpenAI", status: "unavailable", issues: ["x-openai-embed:http-429"], nextRetryAt: expect.any(Number) }),
-      expect.objectContaining({ handle: "nolimitgains", status: "success", issues: [] }),
+      expect.objectContaining({ handle: "nolimitgains", status: "stale", updatedTime: updated, issues: ["x-timeline:http-429"] }),
     ])
+    const statuses = event.context.newsnowAccountStatus as Array<{ nextRetryAt: number }>
+    expect(statuses[1].nextRetryAt).toBeGreaterThanOrEqual(Date.now() + 7199_000)
+    expect(statuses[2].nextRetryAt).toBe(statuses[1].nextRetryAt)
     fetchMock.mockClear()
     expect(await twitter({ context: { newsnowManualRefresh: true } } as never)).toHaveLength(2)
     expect(fetchMock).not.toHaveBeenCalled()
@@ -158,13 +227,13 @@ describe("x source request budget", () => {
   it("preserves diagnostic codes for each account when all upstreams are rate limited", async () => {
     fetchMock.mockRejectedValue(Object.assign(new Error("Rate limit exceeded"), { statusCode: 429 }))
     const event = { context: {} as Record<string, unknown> }
-    await expect(twitter(event as never)).rejects.toMatchObject({ issues: ["x-thsottiaux-verified:http-429", "x-openai-embed:http-429", "x-nolimitgains-embed:http-429"] })
+    await expect(twitter(event as never)).rejects.toMatchObject({ issues: ["x-thsottiaux-verified:http-429", "x-openai-embed:http-429", "x-timeline:http-429"] })
     expect(event.context.newsnowAccountStatus).toEqual([
       expect.objectContaining({ handle: "thsottiaux", status: "unavailable" }),
       expect.objectContaining({ handle: "OpenAI", status: "unavailable" }),
       expect.objectContaining({ handle: "nolimitgains", status: "unavailable" }),
     ])
-    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
   it("uses a single authenticated timeline read for the configured OpenAI account", async () => {
@@ -226,7 +295,7 @@ describe("x source request budget", () => {
     const previousOpenAI = { id: "old", title: "旧版真实 OpenAI 帖子", url: "https://x.com/OpenAI/status/3000", pubDate: previousTime - 60_000 }
     const get = vi.fn(async (key: string) => key === "twitter"
       ? {
-          items: [previousOpenAI],
+          items: [previousOpenAI, { id: gainsPost, url: gainsPost, title: "旧版真实帖子", pubDate: previousTime }],
           updated: withMetadata ? Date.now() : previousTime,
           ...(withMetadata ? { accountStatus: [{ handle: "OpenAI", status: "stale", updatedTime: previousTime, issues: [] }] } : {}),
         }

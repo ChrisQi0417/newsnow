@@ -55,6 +55,10 @@
 
 生产站在 Cloudflare Pages 将 D1 数据库 `newsnow-x-cache` 绑定为 `NEWSNOW_X_DB`，与翻译用的 `AI` 绑定同时使用。X 的三个账号分别保存最近一次取得的帖子、采集时间和重试时间。不同地区的访客共用这些记录，限流期间仍可查看最近七天内采集的内容。合并列表最多收录 30 条，每个账号优先保留最新 10 条，剩余位置按发布时间补齐。
 
+公开时间线与 [X 单帖嵌入服务](https://docs.x.com/x-for-websites/oembed-api) 各自共享限流冷却。收到 429 时停止向该接口发起新请求，参考 `Retry-After` 和 `x-rate-limit-reset` 延后重试。手动刷新遵守冷却。
+
+若上一次公开时间线采集受限，OpenAI 和 @nolimitgains 在后续刷新中可从 Techmeme 和 OffMedian 的公开引用发现帖子链接。每个账号至多选取近七天的三条候选链接，逐条核对 X 返回的作者、原帖链接和正文，再进行中文翻译。此类帖子标注“公开引用 · X 单帖核验”，只覆盖被引用且能核实的内容。成功后至少间隔两小时再采集，页面无人访问时不会额外启动定时任务。
+
 首次配置此专用数据库时，在 D1 控制台执行 `CREATE TABLE IF NOT EXISTS cache (id TEXT PRIMARY KEY, updated INTEGER NOT NULL, data TEXT NOT NULL)`，然后重新部署 Pages。
 
 可选的 OpenAI X 时间线读取需要已获授权的 X 开发者 App。在服务端设置 `NEWSNOW_X_BEARER_TOKEN` 为 App 的 Bearer Token，并设置 `NEWSNOW_X_OPENAI_USER_ID` 为通过 [X 用户查询](https://docs.x.com/x-api/users/get-user-by-username) 获取的 `OpenAI` 数字 ID。Cloudflare Pages 的 Token 应保存在加密变量中。新接口仅在两个值都配置后启用。成功读取后每个缓存至少间隔 6 小时，每次最多 5 条，手动刷新也遵守此间隔。[X API 按量计费说明](https://docs.x.com/x-api/getting-started/pricing)

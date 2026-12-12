@@ -26,6 +26,13 @@ export function useDeskCache(ids: SourceID[]) {
           const retained = rememberSourceResponse(entry, previous)
           cacheSources.set(entry.id, retained)
           queryClient.setQueryData(["source", entry.id], retained)
+        } else if (previous?.translationComplete === false && entry.translationComplete === true
+          && new Date(previous.updatedTime).getTime() === new Date(entry.updatedTime).getTime()
+          && entry.items.length === previous.items.length
+          && entry.items.every((item, index) => item.id === previous.items[index].id && item.url === previous.items[index].url)) {
+          const translated = rememberSourceResponse({ ...previous, items: entry.items, translationComplete: true })
+          cacheSources.set(entry.id, translated)
+          queryClient.setQueryData(["source", entry.id], translated)
         } else if (!previous || new Date(previous.updatedTime).getTime() < new Date(entry.updatedTime).getTime()) {
           cacheSources.set(entry.id, entry)
         }

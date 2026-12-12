@@ -267,6 +267,21 @@ describe("cached repair API integration", () => {
     expect(mocks.getter).not.toHaveBeenCalled()
   })
 
+  it("hydrates repaired Chinese on a new device and ignores overlays for other versions or links", async () => {
+    const handler = (await import("../server/api/s/entire.post")).default
+    const repaired = await repair(cache, ai, mocks)
+    mocks.translate.mockClear()
+    expect(await handler(event)).toEqual([expect.objectContaining({ items: repaired.items, updatedTime: cache.updated, translationComplete: true })])
+    const overlay = records.get("translation-result:reuters")!
+    overlay.updated--
+    expect(await handler(event)).toEqual([expect.objectContaining({ items: cache.items, translationComplete: false })])
+    overlay.updated = cache.updated
+    overlay.items[0].url = "https://example.com/different"
+    expect(await handler(event)).toEqual([expect.objectContaining({ items: cache.items, translationComplete: false })])
+    expect(mocks.getter).not.toHaveBeenCalled()
+    expect(mocks.translate).not.toHaveBeenCalled()
+  })
+
   it("translates newly collected content once instead of first repairing an expired cache", async () => {
     cache.updated = now - sources.reuters.interval - 1
     const freshItems = [{ id: "new", title: "Fresh headline", url: "https://example.com/new" }]

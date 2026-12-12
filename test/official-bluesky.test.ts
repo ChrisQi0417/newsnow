@@ -77,10 +77,12 @@ describe("official publisher source requests", () => {
     expect(translateMock).toHaveBeenCalledWith(items, "apnews:https://apnews.com/")
   })
 
-  it.each(["apnews-business", "apnews-fact-check"])("keeps the official public stream out of %s", async (id) => {
-    fetchMock.mockResolvedValue("<a href=\"/article/section-story\">Official editorial section headline</a>")
-    expect(await apnews[id as keyof typeof apnews]!({} as never)).toHaveLength(1)
-    expect(fetchMock).toHaveBeenCalledTimes(2)
-    expect(fetchMock.mock.calls.every(([url]) => new URL(url).hostname === "apnews.com")).toBe(true)
+  it.each(["apnews-business", "apnews-fact-check"])("keeps unclassified public posts out of %s", async (id) => {
+    fetchMock.mockImplementation(async (url: string) => new URL(url).hostname === "public.api.bsky.app"
+      ? { feed: [post(apPublisher)] }
+      : "<a href=\"/article/section-story\">Official editorial section headline</a>")
+    expect(await apnews[id as keyof typeof apnews]!({} as never)).toEqual([expect.objectContaining({ title: "Official editorial section headline" })])
+    const hosts = fetchMock.mock.calls.map(([url]) => new URL(url).hostname)
+    expect(hosts).toEqual([...(id === "apnews-business" ? ["public.api.bsky.app"] : []), "apnews.com", "apnews.com"])
   })
 })

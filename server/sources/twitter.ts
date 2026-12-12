@@ -6,8 +6,9 @@ import type { XAccount } from "@shared/twitter"
 import { translateNewsItemsToChinese } from "../utils/translate"
 import { getCacheTable } from "../database/cache"
 import { SourceUnavailableError, sourceFailure } from "../utils/source-failure"
-import { loadXAccount } from "../utils/twitter-account-cache"
+import { loadXAccount, xCitationRetryKey } from "../utils/twitter-account-cache"
 import type { XAccountFetchResult } from "../utils/twitter-account-cache"
+import { XRateLimitError, xRequestGuard } from "../utils/twitter-rate-limit"
 
 export { fixedXAccounts }
 export type { XAccount }
@@ -60,6 +61,7 @@ interface TiboFeedResponse {
 
 interface XOEmbedResponse {
   author_url?: string
+  url?: string
   html?: string
   provider_name?: string
 }
@@ -240,7 +242,7 @@ export function parseXOEmbedPost(data: XOEmbedResponse, account: XAccount, candi
   paragraph.find("br").replaceWith(" ")
   const title = normalizeText(paragraph.text() || String(candidate?.title ?? ""))
   const url = normalizePostUrl($("blockquote.twitter-tweet a[href*='/status/']").last().attr("href"), account)
-  if (!title || !url || (candidate?.url && candidate.url !== url)) return
+  if (!title || !url || (candidate?.url && candidate.url !== url) || (data.url && normalizePostUrl(data.url, account) !== url)) return
   return createXPost(account, title, url, candidate?.pubDate as number | undefined)
 }
 
@@ -261,7 +263,9 @@ function isRateLimited(error: unknown) {
   return (failure?.statusCode ?? failure?.status ?? failure?.response?.status) === 429
 }
 
-async function fetchVerifiedTiboPosts(account: XAccount) {
+type Guard = ReturnType<typeof xRequestGuard>
+
+async function fetchVerifiedTiboPosts(account: XAccount, guard: Guard) {
   const feed = await myFetch<TiboFeedResponse>("https://codex-reset.com/api/feed", {
     headers: {
       "Accept": "application/json",
@@ -270,11 +274,15 @@ async function fetchVerifiedTiboPosts(account: XAccount) {
     timeout: 6000,
   })
   const candidates = parseTiboFeedCandidates(feed, account)
+  return verifyXPosts(account, candidates, guard)
+}
+
+async function verifyXPosts(account: XAccount, candidates: NewsItem[], guard: Guard, concurrency = 2) {
   // Keep the previous two six-second verification waves as a total budget,
   // while limiting the burst to two requests and stopping after rate limiting.
   const deadline = Date.now() + 12000
-  let rateLimitError: unknown
-  const verified = await mapConcurrent(candidates, 2, async (candidate) => {
+  let rateLimitError: XRateLimitError | undefined
+  const verified = await mapConcurrent(candidates, concurrency, async (candidate) => {
     const remaining = deadline - Date.now()
     if (rateLimitError || remaining <= 0) return undefined
     try {
@@ -282,22 +290,78 @@ async function fetchVerifiedTiboPosts(account: XAccount) {
       url.searchParams.set("url", candidate.url)
       url.searchParams.set("omit_script", "1")
       url.searchParams.set("dnt", "true")
-      const data = await myFetch<XOEmbedResponse>(url.toString(), {
-        headers: {
-          "Accept": "application/json",
-          "User-Agent": "NewsNow X verification",
-        },
-        timeout: Math.min(6000, remaining),
+      const data = await guard("publish", `x-${account.handle.toLowerCase()}-publish`, async () => {
+        const timeout = Math.min(6000, deadline - Date.now())
+        if (timeout <= 0) return
+        return myFetch<XOEmbedResponse>(url.toString(), {
+          headers: {
+            "Accept": "application/json",
+            "User-Agent": "NewsNow X verification",
+          },
+          timeout,
+        })
       })
-      return parseXOEmbedPost(data, account, candidate)
+      return data && parseXOEmbedPost(data, account, candidate)
     } catch (error) {
-      if (isRateLimited(error)) rateLimitError = error
+      if (error instanceof XRateLimitError) rateLimitError = error
       return undefined
     }
   })
   const items = curateFixedXPosts(verified.filter((item): item is NewsItem => Boolean(item)), candidates.length)
   if (!items.length && rateLimitError) throw rateLimitError
   return { items, rateLimitError }
+}
+
+// These public reports supply links only. Never copy third-party text or dates.
+const citationPages = {
+  OpenAI: ["https://www.techmeme.com/", "https://offmedian.com/kol/openai"],
+  nolimitgains: ["https://offmedian.com/kol/intheassembly", "https://offmedian.com/kol/djtradar"],
+}
+const citationLabel = "公开引用 · X 单帖核验"
+const citationInterval = 2 * 60 * 60_000
+
+export function citedXPosts(html: string, account: XAccount, now = Date.now()) {
+  const candidates = new Map<string, NewsItem>()
+  for (const match of html.matchAll(/https:\/\/(?:x|twitter)\.com\/(\w+)\/status\/(\d{19})(?![\w-])/gi)) {
+    if (!sameHandle(match[1], account)) continue
+    const url = `https://x.com/${account.handle}/status/${match[2]}`
+    // X Snowflake IDs encode UTC milliseconds above the low 22 bits.
+    const pubDate = Number(BigInt(match[2]) >> BigInt(22)) + 1288834974657
+    if (pubDate < now - 7 * 24 * 60 * 60_000 || pubDate > now + 60_000) continue
+    candidates.set(url, { id: url, url, title: "", pubDate })
+  }
+  return [...candidates.values()].sort((a, b) => Number(b.pubDate) - Number(a.pubDate)).slice(0, 3)
+}
+
+async function fetchCitedPosts(account: XAccount, guard: Guard): Promise<XAccountFetchResult> {
+  if (account.handle === "thsottiaux") throw new SourceUnavailableError(["x-links:empty"])
+  const stage = `x-${account.handle.toLowerCase()}-links`
+  const issues: string[] = []
+  const candidates = new Map<string, NewsItem>()
+  for (const page of citationPages[account.handle]) {
+    try {
+      const html = await myFetch<string, "text">(page, {
+        headers: { "Accept": "text/html", "User-Agent": "NewsNow public citations" },
+        responseType: "text",
+        timeout: 5000,
+        retry: 0,
+        redirect: "error",
+      })
+      for (const item of citedXPosts(html, account)) candidates.set(item.url, item)
+      if (candidates.size >= 3) break
+    } catch (error) {
+      issues.push(sourceFailure(stage, error))
+      if (isRateLimited(error)) break
+    }
+  }
+  const latest = [...candidates.values()].sort((a, b) => Number(b.pubDate) - Number(a.pubDate)).slice(0, 3)
+  if (!latest.length) throw new SourceUnavailableError(issues.length ? issues : [sourceFailure(stage)])
+  const verified = await verifyXPosts(account, latest, guard, 1)
+  const items = verified.items.filter(item => !item.title.startsWith("链接内容：") && !/^RT @/i.test(item.title))
+    .map(item => ({ ...item, extra: { ...item.extra, info: `${account.info} · ${citationLabel}` } }))
+  if (!items.length && verified.rateLimitError) throw verified.rateLimitError
+  if (!items.length) throw new SourceUnavailableError([sourceFailure(`${stage}-verify`)])
+  return { items, issues: verified.rateLimitError?.issues, nextRetryAt: verified.rateLimitError?.nextRetryAt }
 }
 
 async function fetchEmbeddedAccountPosts(account: XAccount) {
@@ -344,15 +408,16 @@ async function fetchOpenAIWithXApi(account: XAccount, token: string, userId: str
   }
 }
 
-async function fetchAccountPosts(account: XAccount): Promise<XAccountFetchResult> {
+async function fetchAccountPosts(account: XAccount, guard: Guard): Promise<XAccountFetchResult> {
   const stage = `x-${account.handle.toLowerCase()}`
   const issues: string[] = []
   if (account.handle === "thsottiaux") {
     try {
-      const verified = await fetchVerifiedTiboPosts(account)
-      if (verified.items.length) return { items: verified.items, issues: verified.rateLimitError ? [sourceFailure(stage, verified.rateLimitError)] : [] }
+      const verified = await fetchVerifiedTiboPosts(account, guard)
+      if (verified.items.length) return { items: verified.items, issues: verified.rateLimitError?.issues, nextRetryAt: verified.rateLimitError?.nextRetryAt }
       issues.push(sourceFailure(`${stage}-verified`))
     } catch (error) {
+      if (error instanceof XRateLimitError) throw error
       logger.warn("failed to fetch verified Tibo timeline", error)
       issues.push(sourceFailure(`${stage}-verified`, error))
       if (isRateLimited(error)) throw new SourceUnavailableError(issues)
@@ -360,10 +425,11 @@ async function fetchAccountPosts(account: XAccount): Promise<XAccountFetchResult
   }
 
   try {
-    const embedded = await fetchEmbeddedAccountPosts(account)
+    const embedded = await guard("timeline", `${stage}-embed`, () => fetchEmbeddedAccountPosts(account))
     if (embedded.length) return { items: embedded }
     issues.push(sourceFailure(`${stage}-embed`))
   } catch (error) {
+    if (error instanceof XRateLimitError) throw error
     logger.warn(`failed to fetch embedded X timeline @${account.handle}`, error)
     issues.push(sourceFailure(`${stage}-embed`, error))
     if (isRateLimited(error)) throw new SourceUnavailableError(issues)
@@ -387,28 +453,36 @@ async function fetchAccountPosts(account: XAccount): Promise<XAccountFetchResult
 
 export default defineSource(async (event) => {
   const store = await getCacheTable(event)
+  const guard = xRequestGuard(store)
   const env = event?.context?.cloudflare?.env
   const token = String(env?.NEWSNOW_X_BEARER_TOKEN ?? process.env.NEWSNOW_X_BEARER_TOKEN ?? "").trim()
   const userId = String(env?.NEWSNOW_X_OPENAI_USER_ID ?? process.env.NEWSNOW_X_OPENAI_USER_ID ?? "").trim()
-  let legacyCache: Promise<Awaited<ReturnType<NonNullable<typeof store>["get"]>>> | undefined
-  const loadLegacyContent = () => legacyCache ??= store?.get("twitter").catch(() => undefined) ?? Promise.resolve(undefined)
   const results: Awaited<ReturnType<typeof loadXAccount>>[] = []
+  const previous = await store?.get("twitter").catch(() => undefined)
   for (const account of fixedXAccounts) {
     const usesAuthorizedApi = account.handle === "OpenAI" && token.length > 0 && /^\d{1,19}$/.test(userId)
-    const fetchPosts = () => usesAuthorizedApi ? fetchOpenAIWithXApi(account, token, userId) : fetchAccountPosts(account)
-    // Manual refreshes cannot shorten the interval for paid reads.
-    const force = !usesAuthorizedApi && event?.context?.newsnowManualRefresh === true
-    results.push(await loadXAccount(account.handle, store, fetchPosts, force, async () => {
-      const legacy = await loadLegacyContent()
-      const accountTime = legacy?.accountStatus?.find(status => status.handle === account.handle)?.updatedTime
-      return legacy ? { items: legacy.items, updated: accountTime ?? legacy.updated } : undefined
-    }, usesAuthorizedApi ? authorizedOpenAIInterval : undefined))
+    const last = previous?.accountStatus?.find(entry => entry.handle === account.handle)
+    // Decide before fetching. Prefer the profile again once referenced posts
+    // stop advancing for two days. The profile's own cooldown still applies.
+    const useCitations = !usesAuthorizedApi && account.handle !== "thsottiaux" && (
+      last?.issues.some(issue => /(?:-embed|x-timeline):http-429$/.test(issue))
+      || previous?.items.some(item => item.extra?.info === `${account.info} · ${citationLabel}`
+        && Number(item.pubDate) >= Date.now() - 48 * 60 * 60_000)
+    )
+    const fetchPosts = () => usesAuthorizedApi
+      ? fetchOpenAIWithXApi(account, token, userId)
+      : useCitations ? fetchCitedPosts(account, guard) : fetchAccountPosts(account, guard)
+    // Manual refreshes cannot shorten the interval for paid or multi-post reads.
+    const force = !usesAuthorizedApi && !useCitations && event?.context?.newsnowManualRefresh === true
+    const loadLegacyContent = async () => previous ? { items: previous.items, updated: last?.updatedTime ?? previous.updated } : undefined
+    const minimumInterval = usesAuthorizedApi ? authorizedOpenAIInterval : useCitations ? citationInterval : undefined
+    const retryKey = useCitations ? xCitationRetryKey(account.handle) : undefined
+    results.push(await loadXAccount(account.handle, store, fetchPosts, force, loadLegacyContent, minimumInterval, retryKey))
   }
 
   if (event?.context) event.context.newsnowAccountStatus = results.map(result => result.status)
   const items = limitXPosts(curateFixedXPosts(results.flatMap(result => result.items), Infinity))
   if (!items.length) throw new SourceUnavailableError(results.flatMap(result => result.status.issues))
-  const previous = await loadLegacyContent()
   const translations = new Map(previous?.items.map(item => [item.url, item]))
   return translateNewsItemsToChinese(items.map(item => reuseXPostTranslation(item, translations.get(item.url))), "twitter")
 })

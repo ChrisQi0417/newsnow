@@ -29,6 +29,23 @@ beforeEach(() => {
   translateMock.mockClear()
 })
 
+it("uses fresh AP business headlines only, without requesting the unavailable section page", async () => {
+  const recent = new Date(Date.now() - 60_000).toISOString()
+  fetchMock.mockResolvedValue({ feed: [
+    post("Federal Reserve raises interest rates", undefined, undefined, "3mygwokzthk2f", recent),
+    post("Japan wins a soccer match", "A story about interest rates", undefined, "3mygwokzthk2g", recent),
+    post("Stocks close higher", undefined, "https://example.com/not-ap", "3mygwokzthk2h", recent),
+    post("Wall Street reports record profits", undefined, undefined, "3mygwokzthk2i"),
+  ] })
+  const items = await apnews["apnews-business"]!({} as never)
+  expect(items).toEqual([expect.objectContaining({
+    title: "Federal Reserve raises interest rates",
+    extra: expect.objectContaining({ info: "美联社官方 · 商业筛选" }),
+  })])
+  expect(fetchMock).toHaveBeenCalledOnce()
+  expect(new URL(fetchMock.mock.calls[0][0]).hostname).toBe("public.api.bsky.app")
+})
+
 describe("ap international public selection", () => {
   it.each([
     "Spain voters elect a new government",

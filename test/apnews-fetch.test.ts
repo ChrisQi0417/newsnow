@@ -26,8 +26,9 @@ beforeEach(() => {
 })
 
 describe("ap source parsing isolation", () => {
-  it("preserves a successful section page when sitemap XML is malformed", async () => {
+  it("preserves a dated section page without requesting a sitemap", async () => {
     fetchMock.mockImplementation(async (url: string) => {
+      if (new URL(url).hostname === "public.api.bsky.app") return { feed: [] }
       if (url === sitemapUrl) return malformedSitemap
       if (url === businessUrl) return page
       throw new Error(`Unexpected fallback: ${url}`)
@@ -40,12 +41,25 @@ describe("ap source parsing isolation", () => {
       url: "https://apnews.com/article/business-report",
       pubDate: 1794225600000,
     })])
-    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock.mock.calls.map(([url]) => new URL(url).hostname)).toEqual(["public.api.bsky.app", "apnews.com"])
     expect(translateMock).toHaveBeenCalledWith(items, `apnews:${businessUrl}`)
   })
 
-  it("continues to the existing index when sitemap XML is malformed and the section page is empty", async () => {
+  it("keeps an undated section article when the requested sitemap is malformed", async () => {
     fetchMock.mockImplementation(async (url: string) => {
+      if (new URL(url).hostname === "public.api.bsky.app") return { feed: [] }
+      if (url === sitemapUrl) return malformedSitemap
+      if (url === businessUrl) return page.replace(/data-posted-date-timestamp="\d+"/, "")
+      throw new Error(`Unexpected fallback: ${url}`)
+    })
+    const items = await apnews["apnews-business"]!({} as never)
+    expect(items).toEqual([expect.objectContaining({ title: "Current business article headline", url: "https://apnews.com/article/business-report" })])
+    expect(fetchMock.mock.calls.map(([url]) => url).slice(1)).toEqual([businessUrl, sitemapUrl])
+  })
+
+  it("continues to the existing index without fetching an unrelated sitemap when the section is empty", async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (new URL(url).hostname === "public.api.bsky.app") return { feed: [] }
       if (url === sitemapUrl) return malformedSitemap
       if (url === businessUrl) return "<h1>Business</h1>"
       if (new URL(url).hostname === "www.bing.com") return index
@@ -59,7 +73,7 @@ describe("ap source parsing isolation", () => {
       url: "https://apnews.com/article/indexed-business-report",
       pubDate: Date.parse("2026-11-09T12:00:00Z"),
     })])
-    expect(fetchMock.mock.calls.map(([url]) => new URL(url).hostname)).toEqual(["apnews.com", "apnews.com", "www.bing.com"])
+    expect(fetchMock.mock.calls.map(([url]) => new URL(url).hostname)).toEqual(["public.api.bsky.app", "apnews.com", "www.bing.com"])
     expect(translateMock).toHaveBeenCalledWith(items, `apnews:${businessUrl}`)
   })
 })

@@ -2,6 +2,7 @@ import type { SourceID } from "@shared/types"
 
 export const SourceRetryBaseDelay = 15 * 60_000
 export const SourceRetryMaxDelay = 6 * 60 * 60_000
+export const XRateLimitMaxDelay = 24 * 60 * 60_000
 
 type SourceRetryKey = SourceID | "reuters-public-v1"
 
@@ -42,17 +43,19 @@ export function safeSourceIssues(issues: unknown): string[] {
 export function parseSourceRetryState(value: unknown): SourceRetryState | undefined {
   if (!value || typeof value !== "object") return
   const state = value as Partial<SourceRetryState>
+  const issues = safeSourceIssues(state.issues)
+  const maximum = issues.some(issue => /^x-[\w-]+:http-429$/.test(issue)) ? XRateLimitMaxDelay : SourceRetryMaxDelay
   if (!Number.isInteger(state.failures) || state.failures! < 1 || state.failures! > 6
     || !Number.isFinite(state.lastAttemptAt) || state.lastAttemptAt! < 0
     || !Number.isFinite(state.nextRetryAt) || state.nextRetryAt! <= state.lastAttemptAt!
-    || state.nextRetryAt! - state.lastAttemptAt! > SourceRetryMaxDelay) {
+    || state.nextRetryAt! - state.lastAttemptAt! > maximum) {
     return
   }
   return {
     failures: state.failures!,
     lastAttemptAt: state.lastAttemptAt!,
     nextRetryAt: state.nextRetryAt!,
-    issues: safeSourceIssues(state.issues),
+    issues,
   }
 }
 
