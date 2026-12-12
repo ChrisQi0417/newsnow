@@ -85,6 +85,17 @@ const browserHeaders = {
 }
 const authorizedOpenAIInterval = 6 * 60 * 60_000
 
+// The Pages compatibility date predates redirect: "error". Reject redirects
+// explicitly so the Worker never follows an untrusted location or forwards auth.
+const noRedirect = {
+  redirect: "manual" as const,
+  onResponse({ response }: { response: Response }) {
+    if (response.status >= 300 && response.status < 400) {
+      throw Object.assign(new Error("Unexpected X source redirect"), { status: response.status })
+    }
+  },
+}
+
 function normalizeText(value: string) {
   const entities: Record<string, string> = {
     amp: "&",
@@ -345,7 +356,7 @@ async function fetchCitedPosts(account: XAccount, guard: Guard): Promise<XAccoun
         responseType: "text",
         timeout: 5000,
         retry: 0,
-        redirect: "error",
+        ...noRedirect,
       })
       for (const item of citedXPosts(html, account)) candidates.set(item.url, item)
       if (candidates.size >= 3) break
@@ -384,7 +395,7 @@ async function fetchOpenAIWithXApi(account: XAccount, token: string, userId: str
     url.searchParams.set("expansions", "author_id")
     const response = await myFetch<XTimeline>(url.href, {
       headers: { Authorization: `Bearer ${token}` },
-      redirect: "error",
+      ...noRedirect,
       timeout: 5000,
       retry: 0,
     })
@@ -465,7 +476,7 @@ export default defineSource(async (event) => {
     // Decide before fetching. Prefer the profile again once referenced posts
     // stop advancing for two days. The profile's own cooldown still applies.
     const useCitations = !usesAuthorizedApi && account.handle !== "thsottiaux" && (
-      last?.issues.some(issue => /(?:-embed|x-timeline):http-429$/.test(issue))
+      last?.issues.some(issue => /(?:-embed|x-timeline):http-429$|-links(?:-verify)?:|(?:-publish|x-publish):http-429$/.test(issue))
       || previous?.items.some(item => item.extra?.info === `${account.info} · ${citationLabel}`
         && Number(item.pubDate) >= Date.now() - 48 * 60 * 60_000)
     )

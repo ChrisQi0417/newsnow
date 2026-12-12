@@ -75,7 +75,7 @@ describe("x source request budget", () => {
     expect(items.every(item => !item.title)).toBe(true)
   })
 
-  it("checks published links independently on the next cycle, leaving timeline cooldowns intact across manual refresh", async () => {
+  it.each(["timeline", "links"])("checks published links after a previous %s failure, without clearing profile cooldowns", async (stage) => {
     const now = Date.parse("2026-12-12T00:00:00Z")
     const clock = vi.spyOn(Date, "now").mockReturnValue(now)
     const first = "https://x.com/OpenAI/status/2131466959531442389"
@@ -83,8 +83,8 @@ describe("x source request budget", () => {
     let openLink = first
     let gainsLink = second
     const previous = { id: "twitter", items: [], updated: now - 1800_000, accountStatus: [
-      { handle: "OpenAI", status: "unavailable", issues: ["x-openai-embed:http-429"], nextRetryAt: now + 3600_000 },
-      { handle: "nolimitgains", status: "unavailable", issues: ["x-timeline:http-429"], nextRetryAt: now + 3600_000 },
+      { handle: "OpenAI", status: "unavailable", issues: [stage === "links" ? "x-openai-links:request-failed" : "x-openai-embed:http-429"], nextRetryAt: stage === "links" ? now - 1 : now + 3600_000 },
+      { handle: "nolimitgains", status: "unavailable", issues: [stage === "links" ? "x-nolimitgains-links:request-failed" : "x-timeline:http-429"], nextRetryAt: stage === "links" ? now - 1 : now + 3600_000 },
     ] }
     const clearRetry = vi.fn()
     cacheMock.mockResolvedValue({
@@ -92,8 +92,13 @@ describe("x source request budget", () => {
       set: vi.fn(),
       clearRetry,
     })
-    fetchMock.mockImplementation(async (input: string) => {
+    fetchMock.mockImplementation(async (input: string, options: { redirect?: string, onResponse?: (arg: { response: Response }) => void }) => {
       const url = new URL(input)
+      if (["www.techmeme.com", "offmedian.com"].includes(url.hostname)) {
+        expect(options.redirect).toBe("manual")
+        expect(() => options.onResponse!({ response: new Response(null, { status: 302 }) })).toThrow()
+        expect(() => options.onResponse!({ response: new Response("ok") })).not.toThrow()
+      }
       if (url.hostname === "codex-reset.com") return tiboFeed()
       if (url.hostname === "www.techmeme.com") return openLink
       if (url.hostname === "offmedian.com") return `${gainsLink} https://x.com/nolimitgains/status/2130708744694632482`
@@ -262,7 +267,7 @@ describe("x source request budget", () => {
       expect(target.pathname).toBe("/2/users/123/tweets")
       expect(target.searchParams.get("max_results")).toBe("5")
       expect(target.searchParams.get("exclude")).toBe("replies,retweets")
-      expect(options).toMatchObject({ headers: { Authorization: "Bearer test-credential" }, redirect: "error", retry: 0 })
+      expect(options).toMatchObject({ headers: { Authorization: "Bearer test-credential" }, redirect: "manual", retry: 0, onResponse: expect.any(Function) })
       return {
         includes: { users: [{ id: "123", username: "OpenAI" }] },
         data: [
